@@ -46,18 +46,6 @@ services:
       POSTGRES_DB: "${POSTGRES_DB:-financial_research}"
       # Deterministic collation so that the index behaves the same everywhere.
       POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
-    command:
-      - sh
-      - -c
-      - |
-        set -e
-        # Install pgvector in the application database as the superuser, so
-        # that the Alembic migration that runs `CREATE EXTENSION IF NOT
-        # EXISTS vector` finds it already present.  The extension is shared
-        # with the other databases of the cluster and is never dropped.
-        psql -v ON_ERROR_STOP=1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" \
-          -c "CREATE EXTENSION IF NOT EXISTS vector;"
-        exec postgres
     ports:
       # Published so that the local (non containerised) tooling can reach the
       # same database; the application itself uses the internal network.

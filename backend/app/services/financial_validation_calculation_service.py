@@ -1060,6 +1060,16 @@ class FinancialValidationAndCalculationService:
         try:
             with self.session_factory() as session:
                 repo = FinancialCalculationRepository(session)
+                calculation_metadata = {}
+                if isinstance(result.metadata, dict):
+                    calculation_metadata.update(result.metadata)
+                if isinstance(result.calculation_metadata, dict):
+                    calculation_metadata.update(result.calculation_metadata)
+
+                document_id = kwargs.get("document_id") or result.document_id
+                if document_id is not None:
+                    calculation_metadata["document_id"] = str(document_id)
+
                 calc = repo.create(
                     workspace_id=workspace_id,
                     calculation_type=result.calculation_type,
@@ -1070,7 +1080,7 @@ class FinancialValidationAndCalculationService:
                     unit=result.unit,
                     parent_calculation_id=kwargs.get("parent_calculation_id"),
                     description=kwargs.get("description"),
-                    calculation_metadata=result.calculation_metadata or result.metadata,
+                    calculation_metadata=calculation_metadata,
                     input_metrics=result.input_metrics,
                     execution_context=result.execution_context,
                     confidence_score=result.confidence_score,

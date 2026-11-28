@@ -778,20 +778,19 @@ def generate_report(
         kwargs["title"] = payload.title
     if payload.question or payload.query:
         kwargs["question"] = payload.question or payload.query
-    if payload.document_ids:
+    if payload.document_ids is not None:
         kwargs["document_ids"] = payload.document_ids
     if payload.top_k or payload.limit:
         kwargs["top_k"] = payload.top_k or payload.limit
+
     try:
         result = agent.generate_report(**kwargs)
-    except Exception:
-        try:
-            result = agent.generate(**kwargs)
-        except Exception:
-            try:
-                result = agent.run(**kwargs)
-            except Exception:
-                result = agent.analyze(**kwargs)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
     return _result_dict(result)
 
 
