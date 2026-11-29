@@ -238,3 +238,49 @@ def test_workspace_wide_report_keeps_existing_behavior(
 
     assert metrics == [workspace_metric]
     assert calculations == [workspace_calculation]
+
+
+def test_red_flags_are_loaded_when_metrics_are_already_supplied(
+    report_agent_repositories, monkeypatch
+):
+    import app.repositories.red_flag_finding_repository as red_flag_module
+
+    agent = report_agent_repositories
+
+    workspace_id = uuid4()
+    document_id = uuid4()
+
+    FakeDocumentRepository.documents = [
+        SimpleNamespace(id=document_id, workspace_id=workspace_id)
+    ]
+
+    finding = SimpleNamespace(
+        document_id=document_id,
+        severity="high",
+        description="Unusual financial risk",
+    )
+
+    class FakeRedFlagRepository:
+        def __init__(self, session):
+            pass
+
+        def list_by_document(self, selected_id, *, limit=100, offset=0):
+            return [finding] if selected_id == document_id else []
+
+    monkeypatch.setattr(
+        red_flag_module,
+        "RedFlagFindingRepository",
+        FakeRedFlagRepository,
+    )
+
+    result = agent._generate(
+        workspace_id=workspace_id,
+        document_ids=[document_id],
+        metrics=[SimpleNamespace(metric_name="Revenue")],
+        calculations=[],
+        comparisons=[],
+        research=[],
+    )
+
+    assert result.risk_findings == [finding]
+    assert result.as_dict()["risk_findings"] == [finding]

@@ -3,6 +3,7 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 
 import { describeError } from '../../api/client'
+import { downloadReportPdf } from '../../api/financial'
 
 import { Alert, Button, Card, CardBody, CardHeader, Input, SkeletonText, Textarea } from '../../components'
 
@@ -44,29 +45,13 @@ function pickReportText(result: FinancialAgentResult | undefined): string {
 
 }
 
-function pickDownloadUrl(result: FinancialAgentResult | undefined): string | null {
-
-  if (!result) return null
-
-  const candidates = ['download_url', 'file_url', 'url']
-
-  for (const key of candidates) {
-
-    const value = result[key]
-
-    if (typeof value === 'string' && value.trim()) return value
-
-  }
-
-  return null
-
-}
-
 export function ReportGenerator({ workspaceId }: ReportGeneratorProps) {
 
   const [title, setTitle] = useState('')
 
   const [question, setQuestion] = useState('')
+  const [isDownloading, setIsDownloading] = useState(false)
+  const [downloadError, setDownloadError] = useState<unknown>(null)
 
   const report = useGenerateReport(workspaceId)
 
@@ -98,37 +83,44 @@ export function ReportGenerator({ workspaceId }: ReportGeneratorProps) {
 
   const reportText = pickReportText(report.data)
 
-  const downloadUrl = pickDownloadUrl(report.data)
-
   const error = report.error ? describeError(report.error) : null
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
 
-    if (downloadUrl) {
+    setIsDownloading(true)
+    setDownloadError(null)
 
-      window.open(downloadUrl, '_blank', 'noopener,noreferrer')
+    try {
 
-      return
+      const blob = await downloadReportPdf(workspaceId, {
+        ...(title.trim() ? { title: title.trim() } : {}),
+        ...(question.trim() ? { question: question.trim() } : {}),
+        include_metrics: true,
+        include_red_flags: true,
+      })
+
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      const safeTitle = (title.trim() || 'financial-report')
+        .replace(/[\\\\/:*?"<>|]+/g, '-')
+
+      anchor.href = url
+      anchor.download = `${safeTitle}.pdf`
+      document.body.appendChild(anchor)
+      anchor.click()
+      document.body.removeChild(anchor)
+
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+
+    } catch (error) {
+
+      setDownloadError(error)
+
+    } finally {
+
+      setIsDownloading(false)
 
     }
-
-    const blob = new Blob([reportText], { type: 'text/markdown;charset=utf-8' })
-
-    const url = URL.createObjectURL(blob)
-
-    const anchor = document.createElement('a')
-
-    anchor.href = url
-
-    anchor.download = `${title.trim() || 'financial-report'}.md`
-
-    document.body.appendChild(anchor)
-
-    anchor.click()
-
-    document.body.removeChild(anchor)
-
-    URL.revokeObjectURL(url)
 
   }
 
@@ -180,6 +172,12 @@ export function ReportGenerator({ workspaceId }: ReportGeneratorProps) {
 
         ) : null}
 
+        {downloadError ? (
+          <Alert tone="danger" title="PDF download failed" code={describeError(downloadError).code}>
+            {describeError(downloadError).message}
+          </Alert>
+        ) : null}
+
         {report.isPending ? <SkeletonText lines={8} /> : null}
 
         {report.data && !report.isPending ? (
@@ -190,7 +188,7 @@ export function ReportGenerator({ workspaceId }: ReportGeneratorProps) {
 
             <div>
 
-              <Button onClick={handleDownload}>Download report</Button>
+              <Button onClick={handleDownload} loading={isDownloading} loadingLabel="Downloading PDF...">Download PDF</Button>
 
             </div>
 

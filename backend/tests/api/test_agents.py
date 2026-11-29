@@ -112,3 +112,18 @@ def test_research_invalid_workspace(client: TestClient) -> None:
         json={"question": "What was total revenue?"},
     )
     assert response.status_code == 404
+
+def test_report_pdf_download(client: TestClient, pdf_bytes: bytes) -> None:
+    workspace_id = _workspace(client)
+    _upload(client, workspace_id, pdf_bytes)
+
+    response = client.post(
+        f"/api/v1/workspaces/{workspace_id}/reports/pdf",
+        json={},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("application/pdf")
+    assert ".pdf" in response.headers.get("content-disposition", "")
+    assert response.content.startswith(b"%PDF")
+

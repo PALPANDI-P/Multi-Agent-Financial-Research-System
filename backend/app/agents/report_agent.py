@@ -1029,6 +1029,19 @@ class ReportAgent:
             if calculations is None:
                 calculations = lc
 
+        if (
+            risk_findings is None
+            and (
+                workspace_id is not None
+                or document_id is not None
+                or document_ids
+            )
+            and self.session_factory is not None
+        ):
+            risk_findings = self._load_red_flags_from_db(
+                workspace_id, document_id, document_ids
+            )
+
         metrics = _normalize_metrics(metrics)
         calculations = _normalize_calculations(calculations)
         risk_findings = _normalize_risk_findings(risk_findings)
@@ -1610,6 +1623,103 @@ class ReportAgent:
                     calcs = list(repo.list_by_workspace(workspace_id) or [])
 
         return metrics, calcs
+
+    def _load_red_flags_from_db(
+        self,
+        workspace_id: Any,
+        document_id: Any,
+        document_ids: Any = None,
+    ) -> list[Any]:
+        if self.session_factory is None:
+            return []
+
+        if workspace_id is None:
+            raise ValueError("workspace_id is required to load red flags.")
+
+        workspace_uuid = uuid.UUID(str(workspace_id))
+
+        selected_ids = document_ids
+        if selected_ids is None and document_id is not None:
+            selected_ids = [document_id]
+
+        if selected_ids is not None:
+            if isinstance(selected_ids, (str, bytes)):
+                selected_ids = [selected_ids]
+
+            selected_ids = list(
+                dict.fromkeys(
+                    uuid.UUID(str(value)) for value in selected_ids
+                )
+            )
+
+            if not selected_ids:
+                raise ValueError(
+                    "At least one document ID must be selected."
+                )
+
+        from app.repositories.document_repository import DocumentRepository
+        from app.repositories.red_flag_finding_repository import (
+            RedFlagFindingRepository,
+        )
+
+        with self.session_factory() as session:
+            document_repo = DocumentRepository(session)
+
+            repo = (
+                self.red_flag_repository
+                if self.red_flag_repository is not None
+                else RedFlagFindingRepository(session)
+            )
+
+            if selected_ids is None:
+                return list(
+                    repo.list_by_workspace(
+                        workspace_uuid,
+                        limit=100000,
+                        offset=0,
+                    ) or []
+                )
+
+            documents = document_repo.list_by_ids(selected_ids)
+            documents_by_id = {
+                item.id: item for item in documents
+            }
+
+            missing_ids = [
+                str(value)
+                for value in selected_ids
+                if value not in documents_by_id
+            ]
+
+            if missing_ids:
+                raise ValueError(
+                    "Selected document(s) were not found: "
+                    + ", ".join(missing_ids)
+                )
+
+            foreign_ids = [
+                str(value)
+                for value in selected_ids
+                if documents_by_id[value].workspace_id != workspace_uuid
+            ]
+
+            if foreign_ids:
+                raise ValueError(
+                    "Selected document(s) do not belong to the requested "
+                    "workspace: " + ", ".join(foreign_ids)
+                )
+
+            findings = []
+
+            for selected_id in selected_ids:
+                rows = repo.list_by_document(
+                    selected_id,
+                    limit=100000,
+                    offset=0,
+                )
+                findings.extend(rows or [])
+
+            return findings
 
     def _load_from_db(
         self,
