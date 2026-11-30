@@ -63,6 +63,7 @@ from app.services.auth_service import ANONYMOUS_USER, AuthService, UserSummary
 from app.services.document_service import DocumentService
 from app.services.search_service import SearchService
 from app.services.workspace_service import WorkspaceService
+from app.vectorstore.base import VectorStore
 from app.vectorstore.pgvector_store import PgVectorStore
 
 __all__ = [
@@ -169,6 +170,13 @@ def _session_factory_for(key: str) -> Callable[[], Session]:
     return factory
 
 
+def _engine_for(key: str) -> Engine:
+    if key in _ENGINES_BY_KEY:
+        return _ENGINES_BY_KEY[key]
+    from app.db.session import get_engine
+    return get_engine()
+
+
 def get_session_factory(settings: SettingsDep) -> Callable[[], Session]:
     """Return the factory that hands out the database sessions."""
     return _session_factory_for(_settings_key(settings))
@@ -203,16 +211,24 @@ def get_embedding_service(settings: SettingsDep) -> EmbeddingService:
 
 
 @lru_cache(maxsize=8)
-def _vector_store_for(key: str) -> PgVectorStore:
+def _vector_store_for(key: str) -> VectorStore:
     """Return the vector store of the settings *key*."""
     settings = _settings_of(key)
+    session_factory = _session_factory_for(key)
+    engine = _engine_for(key)
+    if engine.dialect.name == "sqlite":
+        from app.vectorstore.sqlite_vector_store import SqliteVectorStore
+        return SqliteVectorStore(
+            session_factory=session_factory,
+            dimension=settings.embedding_dimension,
+        )
     return PgVectorStore(
-        session_factory=_session_factory_for(key),
+        session_factory=session_factory,
         dimension=settings.embedding_dimension,
     )
 
 
-def get_vector_store(settings: SettingsDep) -> PgVectorStore:
+def get_vector_store(settings: SettingsDep) -> VectorStore:
     """Return the vector store."""
     return _vector_store_for(_settings_key(settings))
 

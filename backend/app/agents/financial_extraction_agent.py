@@ -98,9 +98,10 @@ def _unit_from_text(text):
     return None
 
 
-def _period_from_text(text):
+def _period_from_text(text, allow_bare_year=False):
     if not text:
         return None
+
     try:
         from app.ingestion.metadata import detect_fiscal_period
         label, _ = detect_fiscal_period(text)
@@ -108,15 +109,33 @@ def _period_from_text(text):
             return label
     except Exception:
         pass
-    match = re.search(r"\bFY\s*[-/]?\s*(20\d{2})\b", text, re.IGNORECASE)
+
+    match = re.search(
+        r"\bFY\s*[-/]?\s*(20\d{2})\b",
+        text,
+        re.IGNORECASE,
+    )
     if match:
         return f"FY{match.group(1)}"
-    match = re.search(r"\bQ([1-4])\s*(20\d{2})\b", text, re.IGNORECASE)
+
+    match = re.search(
+        r"\bQ([1-4])\s*(20\d{2})\b",
+        text,
+        re.IGNORECASE,
+    )
     if match:
         return f"Q{match.group(1)} {match.group(2)}"
+
+    # Support annual-report table headers containing only a year.
+    if allow_bare_year:
+        match = re.fullmatch(
+            r"\s*((?:19|20)\d{2})\s*",
+            text,
+        )
+        if match:
+            return f"FY{match.group(1)}"
+
     return None
-
-
 def _sentence_around(text, position, window=120):
     if not text:
         return ""
@@ -337,24 +356,54 @@ class TextExtractionStrategy:
             "operating_cash_flow": ["operating cash flow", "cash from operations"],
         }
         keyword_groups.update({k: list(v) for k, v in self.patterns.items()})
-        global_period = _period_from_text(text)
+        
         global_currency = _currency_from_text(text)
+
         for metric_type, keywords in keyword_groups.items():
             for keyword in keywords:
-                for match in re.finditer(rf"\b{re.escape(keyword)}\b", text, re.IGNORECASE):
-                    window = text[match.end():min(len(text), match.end() + 100)]
+                for match in re.finditer(
+                    rf"\b{re.escape(keyword)}\b",
+                    text,
+                    re.IGNORECASE,
+                ):
+                    line_end = text.find("\n", match.end())
+                    if line_end == -1:
+                        line_end = len(text)
+
+                    window = text[match.end():min(line_end, match.end() + 50)]
+
                     num_match = re.search(
-                        r"[\$€£¥?]?\s*\(?\d[\d,\.]*\)?\s*(?:billion|million|thousand|percent|%|bps)?",
-                        window, re.IGNORECASE,
+                        r"[\$€£¥]?\s*\(?\d[\d,]*(?:\.\d+)?\)?",
+                        window,
                     )
                     if num_match is None:
                         continue
+
+                    remainder = window[num_match.end():].lstrip().lower()
+
+                    # Reject percentages, time periods and basis points.
+                    if re.match(
+                        r"(?:%|percent\b|bps\b|months?\b|years?\b)",
+                        remainder,
+                    ):
+                        continue
+
                     value = _to_decimal(num_match.group(0))
                     if value is None:
                         continue
+
                     currency = _currency_from_text(window) or global_currency
-                    unit = _unit_from_text(num_match.group(0)) or _unit_from_text(window)
-                    period = _period_from_text(window) or global_period
+                    unit = _unit_from_text(window)
+
+                    period = (
+                        _period_from_text(window)
+                        or (
+                            context.get("reporting_period")
+                            if isinstance(context, Mapping)
+                            else None
+                        )
+                    )
+
                     evidence = _sentence_around(text, match.start())
                     citation = {
                         "strategy": "text",
@@ -365,6 +414,7 @@ class TextExtractionStrategy:
                         "section": context.get("section") if isinstance(context, Mapping) else None,
                         "document_id": context.get("document_id") if isinstance(context, Mapping) else None,
                     }
+
                     metrics.append(ExtractedFinancialMetric(
                         metric_type=metric_type,
                         metric_name=keyword.title(),
@@ -377,81 +427,473 @@ class TextExtractionStrategy:
                         confidence=0.7,
                         strategy="text",
                     ))
+
         return _dedupe(metrics)
+
+
 class TableExtractionStrategy:
     name = "table"
+
+    METRIC_LABELS = {
+        "net income": "net_income",
+        "total net sales": "revenue",
+        "total revenue": "revenue",
+        "operating income": "operating_income",
+        "net cash provided by (used in) operating activities": "operating_cash_flow",
+        "net cash provided by operating activities": "operating_cash_flow",
+        "cash and cash equivalents": "cash_and_equivalents",
+        "total assets": "total_assets",
+        "total current liabilities": "current_liabilities",
+                "revenue": "revenue",
+        "cost of goods sold": "cost_of_goods_sold",
+        "gross profit": "gross_profit",
+        "operating expenses": "operating_expenses",
+        "interest expense": "interest_expense",
+        "income tax expense": "income_tax_expense",
+        "accounts receivable": "accounts_receivable",
+        "inventory": "inventory",
+        "other current assets": "other_current_assets",
+        "total current assets": "current_assets",
+        "property, plant and equipment, net": "property_plant_equipment",
+        "other non-current assets": "other_noncurrent_assets",
+        "accounts payable": "accounts_payable",
+        "short-term borrowings": "short_term_debt",
+        "current portion of long-term debt": "current_portion_long_term_debt",
+        "other current liabilities": "other_current_liabilities",
+        "long-term debt": "long_term_debt",
+        "other non-current liabilities": "other_noncurrent_liabilities",
+        "total liabilities": "total_liabilities",
+        "total debt": "total_debt",
+        "total shareholders' equity": "shareholders_equity",
+        "total liabilities and shareholders' equity": "total_liabilities_and_equity",
+        "net cash used in investing activities": "investing_cash_flow",
+        "net cash provided by financing activities": "financing_cash_flow",
+        "net increase (decrease) in cash": "net_change_in_cash",
+        "cash at beginning of year": "beginning_cash",
+        "cash at end of year": "ending_cash",
+    }
+
+    STATEMENT_MARKERS = (
+    "STATEMENT OF CASH FLOWS",
+    "STATEMENTS OF CASH FLOWS",
+    "CASH FLOW STATEMENT",
+    "STATEMENT OF OPERATIONS",
+    "STATEMENTS OF OPERATIONS",
+    "INCOME STATEMENT",
+    "STATEMENT OF INCOME",
+    "STATEMENT OF COMPREHENSIVE INCOME",
+    "BALANCE SHEET",
+    "BALANCE SHEETS",
+    "STATEMENT OF FINANCIAL POSITION",
+    "FINANCIAL STATEMENTS",
+)
+
+    NUMBER_PATTERN = re.compile(
+        r"\(\s*[\d,]+(?:\.\d+)?\s*\)|"
+        r"-?[\d,]+(?:\.\d+)?|"
+        r"[—–]"
+    )
+
+    YEAR_PATTERN = re.compile(r"\b(?:19|20)\d{2}\b")
 
     def __init__(self, header_period_row=True):
         self.header_period_row = header_period_row
 
     def _normalize_tables(self, tables):
         result = []
+
         if tables is None:
             return result
+
         if isinstance(tables, Mapping):
             for key, value in tables.items():
+                page = int(key) if str(key).isdigit() else None
+
                 if isinstance(value, (list, tuple)):
                     for item in value:
-                        result.append((int(key) if str(key).isdigit() else None, item))
+                        result.append((page, item))
                 else:
-                    result.append((int(key) if str(key).isdigit() else None, value))
+                    result.append((page, value))
+
             return result
+
         if isinstance(tables, (list, tuple)):
             for item in tables:
-                if isinstance(item, (list, tuple)) and item and isinstance(item[0], (list, tuple)):
-                    result.append((None, item))
+                if isinstance(item, Mapping):
+                    page = item.get(
+                        "page_number",
+                        item.get("page_start")
+                    )
+
+                    # Preserve rendered table chunks as dictionaries.
+                    if "content" in item:
+                        result.append((page, item))
+                    else:
+                        result.append((page, item))
+
                 elif hasattr(item, "rows"):
-                    result.append((getattr(item, "page_number", None), item))
+                    result.append((
+                        getattr(item, "page_number", None),
+                        item
+                    ))
+
+                elif isinstance(item, (list, tuple)):
+                    result.append((None, item))
+
                 else:
                     result.append((None, item))
+
         return result
 
     def _table_rows(self, table):
         if hasattr(table, "header") and hasattr(table, "rows"):
             rows = [list(table.header)] if getattr(table, "header", None) else []
-            rows.extend(list(r) for r in getattr(table, "rows", ()))
+            rows.extend(list(row) for row in getattr(table, "rows", ()))
             return rows
+
         if isinstance(table, (list, tuple)):
-            return [list(r) if isinstance(r, (list, tuple)) else [str(r)] for r in table]
+            return [
+                list(row) if isinstance(row, (list, tuple)) else [str(row)]
+                for row in table
+            ]
+
         if isinstance(table, Mapping):
+            if "content" in table:
+                return [[str(table.get("content") or "")]]
+
             keys = list(table.keys())
-            length = max((len(v) if isinstance(v, Sequence) else 1) for v in table.values()) if table else 0
+            length = max(
+                (len(value) if isinstance(value, Sequence) and not isinstance(value, str) else 1)
+                for value in table.values()
+            ) if table else 0
+
             rows = [keys]
-            for i in range(length):
-                rows.append([table[k][i] if isinstance(table[k], Sequence) else table[k] for k in keys])
+
+            for index in range(length):
+                rows.append([
+                    table[key][index]
+                    if isinstance(table[key], Sequence) and not isinstance(table[key], str)
+                    else table[key]
+                    for key in keys
+                ])
+
             return rows
+
         return [[str(table)]]
 
+    def _page_text(self, page_number, context, text):
+        page_texts = context.get("page_text_by_page", {})
+
+        if isinstance(page_texts, Mapping):
+            value = page_texts.get(page_number)
+
+            if value is None and page_number is not None:
+                value = page_texts.get(str(page_number))
+
+            if value:
+                return str(value)
+
+        return text or ""
+
+    def _years_from_text(self, text):
+        if not text:
+            return []
+
+        years = self.YEAR_PATTERN.findall(text)
+
+        # Preserve order while removing duplicate years.
+        return list(dict.fromkeys(years))
+
+    def _is_consolidated_statement(self, page_text):
+        if not page_text:
+            return True
+
+        upper_text = page_text.upper()
+
+        return any(
+            marker in upper_text
+            for marker in self.STATEMENT_MARKERS
+        )
+
+    def _parse_number_values(self, value_text):
+        values = []
+
+        for match in self.NUMBER_PATTERN.finditer(value_text):
+            token = match.group(0).strip()
+
+            if token in {"—", "–"}:
+                values.append(None)
+                continue
+
+            value = _to_decimal(token)
+
+            if value is not None:
+                values.append(value)
+
+        return values
+
+    def _match_metric(self, row_text):
+        normalized = row_text.strip()
+
+        for label in sorted(self.METRIC_LABELS, key=len, reverse=True):
+            if normalized.lower().startswith(label.lower()):
+                remainder = normalized[len(label):].strip()
+
+                if not remainder or remainder[0] in "$€£¥(0123456789-—–":
+                    return label, self.METRIC_LABELS[label], remainder
+
+        return None, None, None
+
+    def _rendered_table_metrics(
+        self,
+        content,
+        page_number,
+        table_index,
+        context,
+        page_text,
+    ):
+        metrics = []
+
+        lines = [
+            line.strip()
+            for line in content.splitlines()
+            if line.strip()
+        ]
+
+        if not self._is_consolidated_statement(page_text):
+            return metrics
+
+        unit = None
+        currency = None
+
+        document_id = (
+            context.get("document_id")
+            if isinstance(context, Mapping)
+            else None
+        )
+
+        for row_index, line in enumerate(lines):
+
+            if line.lower().startswith(
+                (
+                    "table on page",
+                    "section:",
+                    "caption:",
+                    "units:",
+                    "columns:",
+                )
+            ):
+                continue
+
+            cells = [
+                cell.strip()
+                for cell in line.split("|")
+                if cell.strip()
+            ]
+
+            if len(cells) < 2:
+                continue
+
+            # First cell contains the metric label:
+            # "USD millions: Revenue"
+            # or "Metric: Revenue"
+            first_cell = cells[0]
+
+            if ":" not in first_cell:
+                continue
+
+            _, separator, metric_label = first_cell.partition(":")
+
+            if not separator:
+                continue
+
+            metric_label = metric_label.strip()
+
+            metric_name, metric_type, _ = self._match_metric(
+                metric_label
+            )
+
+            if not metric_type:
+                continue
+
+            # Each remaining cell contains its own fiscal period:
+            # "FY2023: 1,000"
+            # "FY2024: 800"
+            # "FY2025: 600"
+            for cell in cells[1:]:
+
+                if ":" not in cell:
+                    continue
+
+                period_label, _, value_text = cell.partition(":")
+
+                period_label = period_label.strip()
+                value_text = value_text.strip()
+
+                year_match = re.fullmatch(
+    r"\s*(?:FY\s*)?((?:19|20)\d{2})\s*",
+    period_label,
+    re.IGNORECASE,
+)
+
+                if not year_match:
+                    continue
+
+                period = f"FY{year_match.group(1)}"
+
+                values = self._parse_number_values(value_text)
+
+                # One period cell must contain exactly one value.
+                if len(values) != 1:
+                    continue
+
+                value = values[0]
+
+                if value is None:
+                    continue
+
+                evidence = line
+                row_currency = _currency_from_text(first_cell) or currency
+                row_unit = _unit_from_text(first_cell) or unit
+
+                citation = {
+                    "strategy": "table",
+                    "page": page_number,
+                    "page_start": page_number,
+                    "page_end": page_number,
+                    "table_index": table_index,
+                    "row_index": row_index,
+                    "excerpt": evidence,
+                    "document_id": document_id,
+                }
+
+                metrics.append(
+                    ExtractedFinancialMetric(
+                        metric_type=metric_type,
+                        metric_name=metric_name,
+                        metric_value=value,
+                        currency=row_currency,
+                        unit=row_unit,
+                        reporting_period=period,
+                        source_evidence=evidence,
+                        citation=citation,
+                        confidence=0.95,
+                        strategy="table",
+                    )
+                )
+
+        return metrics
     def extract(self, text="", *, tables=None, context=None, **kwargs):
         context = context or {}
         tables = tables if tables is not None else kwargs.get("tables")
+
         metrics = []
+
         for page_number, table in self._normalize_tables(tables):
+            table_index = (
+                table.get("table_index")
+                if isinstance(table, Mapping)
+                else getattr(table, "table_index", None)
+            )
+
+            # Rendered table chunks are dictionaries containing content.
+            if isinstance(table, Mapping) and "content" in table:
+                page_number = (
+                    table.get("page_number")
+                    or table.get("page_start")
+                    or page_number
+                )
+
+                page_text = self._page_text(
+                    page_number,
+                    context,
+                    text,
+                )
+
+                metrics.extend(
+                    self._rendered_table_metrics(
+                        str(table.get("content") or ""),
+                        page_number,
+                        table_index,
+                        context,
+                        page_text,
+                    )
+                )
+
+                continue
+
             rows = self._table_rows(table)
+
             if not rows:
                 continue
-            header = [str(c).strip() if c is not None else "" for c in rows[0]]
-            column_periods = []
-            for col in header:
-                column_periods.append(_period_from_text(col) or (col if col else None))
-            table_index = getattr(table, "table_index", None)
+
+            header = [
+                str(cell).strip() if cell is not None else ""
+                for cell in rows[0]
+            ]
+
+            column_periods = [
+    _period_from_text(column, allow_bare_year=True)
+    or (column if column else None)
+    for column in header
+]
+
             for row_index, row in enumerate(rows[1:], start=1):
                 if not row:
                     continue
-                cells = [str(c).strip() if c is not None else "" for c in row]
+
+                cells = [
+                    str(cell).strip() if cell is not None else ""
+                    for cell in row
+                ]
+
                 metric_name = cells[0] if cells else ""
+
                 if not metric_name:
                     continue
+
                 if metric_name.lower() in {"metric", "item", "description"}:
                     continue
-                metric_type = metric_name.lower().replace(" ", "_")
+
+                matched_name, matched_type, _ = self._match_metric(metric_name)
+
+                if matched_type:
+                           metric_type = matched_type
+                           metric_name = matched_name
+                else:
+                    metric_type = metric_name.lower().replace(" ", "_")
                 for col_index, cell in enumerate(cells[1:], start=1):
                     value = _to_decimal(cell)
+
                     if value is None:
                         continue
-                    period = column_periods[col_index] if col_index < len(column_periods) else None
-                    currency = _currency_from_text(header[col_index] if col_index < len(header) else "") or _currency_from_text(cell)
-                    unit = _unit_from_text(cell) or _unit_from_text(header[col_index] if col_index < len(header) else "")
+
+                    period = (
+                        column_periods[col_index]
+                        if col_index < len(column_periods)
+                        else None
+                    )
+
+                    currency = (
+                        _currency_from_text(
+                            header[col_index]
+                            if col_index < len(header)
+                            else ""
+                        )
+                        or _currency_from_text(cell)
+                    )
+
+                    unit = (
+                        _unit_from_text(cell)
+                        or _unit_from_text(
+                            header[col_index]
+                            if col_index < len(header)
+                            else ""
+                        )
+                    )
+
+                    evidence = " | ".join(cells)
+
                     citation = {
                         "strategy": "table",
                         "page": page_number,
@@ -459,22 +901,31 @@ class TableExtractionStrategy:
                         "page_end": page_number,
                         "table_index": table_index,
                         "row_index": row_index,
-                        "excerpt": " | ".join(cells),
-                        "document_id": context.get("document_id") if isinstance(context, Mapping) else None,
+                        "excerpt": evidence,
+                        "document_id": (
+                            context.get("document_id")
+                            if isinstance(context, Mapping)
+                            else None
+                        ),
                     }
-                    metrics.append(ExtractedFinancialMetric(
-                        metric_type=metric_type,
-                        metric_name=metric_name,
-                        metric_value=value,
-                        currency=currency,
-                        unit=unit,
-                        reporting_period=period,
-                        source_evidence=" | ".join(cells),
-                        citation=citation,
-                        confidence=0.85,
-                        strategy="table",
-                    ))
+
+                    metrics.append(
+                        ExtractedFinancialMetric(
+                            metric_type=metric_type,
+                            metric_name=metric_name,
+                            metric_value=value,
+                            currency=currency,
+                            unit=unit,
+                            reporting_period=period,
+                            source_evidence=evidence,
+                            citation=citation,
+                            confidence=0.85,
+                            strategy="table",
+                        )
+                    )
+
         return _dedupe(metrics)
+
 class LLMExtractionStrategy:
     name = "llm"
 
@@ -635,17 +1086,43 @@ class FinancialExtractionAgent:
         if text is None:
             text = document_text if document_text is not None else content
         doc_id = kwargs.get("document_id")
-        if (document is None and chunks is None and not text and doc_id is not None
-                and self.session_factory is not None):
+        if (
+            document is None
+            and chunks is None
+            and not text
+            and doc_id is not None
+            and self.session_factory is not None
+        ):
             try:
                 from app.repositories.chunk_repository import ChunkRepository
+
                 with self.session_factory() as session:
                     loaded = ChunkRepository(session).list_by_document(
-                        UUID(str(doc_id)), limit=100000, offset=0
+                        UUID(str(doc_id)),
+                        limit=100000,
+                        offset=0,
                     )
-                    text = "\n".join(getattr(c, "content", str(c)) for c in loaded)
-            except Exception:
+
+                chunks = loaded
+
+                if tables is None:
+                    tables = [
+                        {
+                            "page_number": getattr(chunk, "page_start", None),
+                            "content": getattr(chunk, "content", ""),
+                            "chunk_type": getattr(chunk, "chunk_type", ""),
+                            "metadata": getattr(chunk, "metadata_json", {}) or {},
+                        }
+                        for chunk in loaded
+                        if getattr(chunk, "chunk_type", "") == "table"
+                    ]
+
+            except Exception as exc:
+                warnings = [
+                    f"Could not load document chunks: {exc}"
+                ]
                 text = text or ""
+                
         if source is not None and isinstance(source, str):
             try:
                 candidate = UUID(source)
@@ -661,13 +1138,74 @@ class FinancialExtractionAgent:
                     text = str(source)
         if document is not None:
             text, tables = self._from_document(document, text, tables)
-        if chunks is not None:
-            text = self._from_chunks(chunks, text)
-        text = text or ""
-        tables = tables if tables is not None else kwargs.get("tables")
         context = {}
         if isinstance(kwargs.get("context"), Mapping):
             context.update(kwargs["context"])
+        if chunks is not None:
+            page_text_by_page = {}
+            rendered_tables = []
+
+            for chunk in chunks:
+                if isinstance(chunk, Mapping):
+                    chunk_type = chunk.get("chunk_type", "")
+                    page_number = chunk.get("page_start", chunk.get("page_number"))
+                    chunk_content = chunk.get("content", "")
+                    metadata = chunk.get("metadata_json", chunk.get("metadata", {}))
+                else:
+                    chunk_type = getattr(chunk, "chunk_type", "")
+                    page_number = getattr(chunk, "page_start", None)
+                    chunk_content = getattr(chunk, "content", "")
+                    metadata = getattr(chunk, "metadata_json", {}) or {}
+
+                if chunk_type == "table":
+                    rendered_tables.append({
+                        "page_number": page_number,
+                        "content": chunk_content,
+                        "metadata": metadata,
+                        "table_index": metadata.get("table_index")
+                        if isinstance(metadata, Mapping)
+                        else None,
+                    })
+                elif page_number is not None:
+                    page_text_by_page.setdefault(page_number, "")
+                    page_text_by_page[page_number] += "\n" + str(chunk_content)
+
+            if rendered_tables and tables is None:
+                tables = rendered_tables
+
+            if not isinstance(context, Mapping):
+                context = {}
+
+            context = dict(context)
+            context["page_text_by_page"] = page_text_by_page
+
+            text_chunks = [
+                chunk for chunk in chunks
+                if (
+                    chunk.get("chunk_type", "")
+                    if isinstance(chunk, Mapping)
+                    else getattr(chunk, "chunk_type", "")
+                ) != "table"
+            ]
+
+            text = self._from_chunks(text_chunks, text)
+
+        text = text or ""
+        tables = tables if tables is not None else kwargs.get("tables")
+
+        if isinstance(kwargs.get("context"), Mapping):
+            context.update(kwargs["context"])
+        text = text or ""
+        tables = tables if tables is not None else kwargs.get("tables")
+
+        if not isinstance(context, Mapping):
+            context = {}
+
+        context = dict(context)
+
+        if isinstance(kwargs.get("context"), Mapping):
+            context.update(kwargs["context"])
+
         if kwargs.get("document_id") is not None:
             context["document_id"] = kwargs.get("document_id")
         if kwargs.get("page") is not None:
@@ -698,7 +1236,53 @@ class FinancialExtractionAgent:
                     metric.currency = currency
                 metrics.append(metric)
 
-        metrics = _dedupe(metrics)
+        
+        # Prefer structured table metrics over text-extracted metrics
+        
+        # Prefer structured table metrics over text-extracted metrics
+        table_metric_types = {
+            metric.metric_type
+            for metric in metrics
+            if metric.strategy == "table"
+        }
+
+        filtered_metrics = []
+
+        for metric in metrics:
+            # Ignore text metrics when a structured table provides
+            # the same metric type.
+            if (
+                metric.strategy == "text"
+                and metric.metric_type in table_metric_types
+            ):
+                continue
+
+            # EPS text extraction currently cannot reliably distinguish
+            # EPS values from weighted-average share counts or periods.
+            if (
+                metric.strategy == "text"
+                and metric.metric_type == "eps"
+            ):
+                continue
+
+            # Do not classify total liabilities and equity as liabilities.
+            evidence = str(
+                metric.source_evidence
+                or metric.source_text
+                or ""
+            ).lower()
+
+            if (
+                metric.strategy == "text"
+                and metric.metric_type == "total_liabilities"
+                and "total liabilities and stockholders" in evidence
+            ):
+                continue
+
+            filtered_metrics.append(metric)
+
+        metrics = _dedupe(filtered_metrics)
+
         if validate:
             self.validator.validate_many(metrics)
 

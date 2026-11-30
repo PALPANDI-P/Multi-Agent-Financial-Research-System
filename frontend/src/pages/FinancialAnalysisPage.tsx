@@ -14,8 +14,9 @@ import {
 } from '../features/financial'
 
 export function FinancialAnalysisPage() {
-  const params = useParams<{ id: string }>()
-  const workspaceId = params.id ?? ''
+  const params = useParams<{ id: string; documentId?: string }>()
+   const workspaceId = params.id ?? ''
+   const documentId = params.documentId
 
   return (
     <div className="mx-auto flex w-full max-w-page flex-col gap-3 px-5 py-4 sm:px-8 sm:py-6">
@@ -32,15 +33,34 @@ export function FinancialAnalysisPage() {
         <p className="mt-2 text-body text-ink-muted">Workspace {workspaceId}</p>
       </header>
 
-      <ProcessingStatusTracker workspaceId={workspaceId} />
-      <FinancialMetricsPanel workspaceId={workspaceId} />
-      <RedFlagDashboard workspaceId={workspaceId} />
-      <ForecastPanel workspaceId={workspaceId} />
-      <ExportPanel workspaceId={workspaceId} />
-      <ResearchInterface workspaceId={workspaceId} />
-      <ComparisonInterface workspaceId={workspaceId} />
-      <ReportGenerator workspaceId={workspaceId} />
-      <CitationEvidenceViewer workspaceId={workspaceId} />
+            {documentId ? (
+        <>
+          <FinancialMetricsPanel
+            workspaceId={workspaceId}
+            documentId={documentId}
+          />
+
+          <RedFlagDashboard
+            workspaceId={workspaceId}
+            documentId={documentId}
+          />
+        </>
+      ) : (
+        <>
+          <ProcessingStatusTracker workspaceId={workspaceId} />
+
+          <FinancialMetricsPanel workspaceId={workspaceId} />
+
+          <RedFlagDashboard workspaceId={workspaceId} />
+
+          <ForecastPanel workspaceId={workspaceId} />
+          <ExportPanel workspaceId={workspaceId} />
+          <ResearchInterface workspaceId={workspaceId} />
+          <ComparisonInterface workspaceId={workspaceId} />
+          <ReportGenerator workspaceId={workspaceId} />
+          <CitationEvidenceViewer workspaceId={workspaceId} />
+        </>
+      )}
     </div>
   )
 }

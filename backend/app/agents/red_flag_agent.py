@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import uuid
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -11,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any
 
+logger = logging.getLogger(__name__)
 __all__ = [
     "RedFlagAgent",
     "RedFlagAnalysis",
@@ -118,8 +120,29 @@ def _metric_value(metric: Any) -> Decimal | None:
 
 
 def _reporting_period(metric: Any) -> Any:
-    return _get(metric, "reporting_period", "period", "fiscal_period", "period_label", default=None)
+    period = _get(
+        metric,
+        "reporting_period",
+        "period",
+        "fiscal_period",
+        "period_label",
+        default=None,
+    )
 
+    if period is not None:
+        return period
+
+    context = _get(metric, "context", default=None)
+
+    if isinstance(context, dict):
+        return (
+            context.get("reporting_period")
+            or context.get("period")
+            or context.get("fiscal_period")
+            or context.get("period_label")
+        )
+
+    return None
 
 def _currency(metric: Any) -> str | None:
     c = _get(metric, "currency", default=None)
@@ -256,13 +279,20 @@ def _series_from_metrics(metrics: Sequence[Any], *names: str) -> list[tuple[Any,
     by_period: dict[Any, Decimal] = {}
     for m in _metrics_of_type(metrics, *names):
         p = _reporting_period(m)
-        if p is None:
-            p = "unknown"
+        if p is None or str(p).lower() in ("unknown", "none", ""):
+            continue
         v = _metric_value(m)
         if v is None:
             continue
         if p not in by_period:
             by_period[p] = v
+    if not by_period:
+        idx = 0
+        for m in _metrics_of_type(metrics, *names):
+            v = _metric_value(m)
+            if v is not None:
+                by_period[f"period_{idx+1}"] = v
+                idx += 1
     try:
         periods = sorted(by_period.keys(), key=lambda x: (x is None, str(x)))
     except Exception:
@@ -515,18 +545,19 @@ class RiskRule:
     enabled: bool = True
     evaluate: Callable[[dict[str, Any]], list[RedFlagFinding]] | None = None
 
+    
     def run(self, context: dict[str, Any]) -> list[RedFlagFinding]:
         if not self.enabled or self.evaluate is None:
             return []
-        try:
-            result = self.evaluate(context)
-        except Exception:
-            return []
+
+        result = self.evaluate(context)
+
         if result is None:
             return []
         if isinstance(result, RedFlagFinding):
             return [result]
         return list(result)
+
 
 
 class RedFlagAgent:
@@ -566,6 +597,8 @@ class RedFlagAgent:
                      "Revenue declined between periods.", evaluate=self._rule_declining_revenue),
             RiskRule("declining_margin", "Declining Margin", "declining_margin",
                      "A profit margin declined between periods.", evaluate=self._rule_declining_margin),
+            RiskRule("declining_profit", "Declining Profitability", "declining_profit",
+                     "Net income or operating profit declined between periods.", evaluate=self._rule_declining_profit),
             RiskRule("rising_debt", "Rising Debt", "rising_debt",
                      "Debt or leverage rose between periods.", evaluate=self._rule_rising_debt),
             RiskRule("negative_cash_flow", "Negative Cash Flow", "negative_cash_flow",
@@ -610,11 +643,18 @@ class RedFlagAgent:
 
     def analyze_and_store(self, *args: Any, **kwargs: Any) -> RedFlagResult:
         result = self._analyze(*args, **kwargs)
+
         persist_kwargs = dict(kwargs)
         persist_kwargs.pop("workspace_id", None)
         persist_kwargs.pop("document_id", None)
-        self.persist_findings(result.findings, workspace_id=result.workspace_id,
-                              document_id=result.document_id, **persist_kwargs)
+
+        self.persist_findings(
+            result.findings,
+            workspace_id=result.workspace_id,
+            document_id=result.document_id,
+            **persist_kwargs,
+    )
+
         return result
 
     def detect_and_store(self, *args: Any, **kwargs: Any) -> RedFlagResult:
@@ -623,65 +663,205 @@ class RedFlagAgent:
     def run_and_store(self, *args: Any, **kwargs: Any) -> RedFlagResult:
         return self.analyze_and_store(*args, **kwargs)
 
-    def persist_findings(self, findings, *, workspace_id=None, document_id=None,
-                        agent_run_id=None, session_factory=None, commit=True, **kwargs) -> list[RedFlagFinding]:
+    def persist_findings(
+        self,
+        findings,
+        *,
+        workspace_id=None,
+        document_id=None,
+        agent_run_id=None,
+        session_factory=None,
+        commit=True,
+        **kwargs,
+    ) -> list[RedFlagFinding]:
         sf = session_factory or self.session_factory
+
         if sf is None:
             return findings
+
         findings = list(findings or [])
-        ws = workspace_id
-        doc = document_id
-        if ws is None:
-            for f in findings:
-                if getattr(f, "workspace_id", None) is not None:
-                    ws = f.workspace_id
-                    break
-        if doc is None:
-            for f in findings:
-                if getattr(f, "document_id", None) is not None:
-                    doc = f.document_id
-                    break
-        try:
-            from app.repositories.red_flag_finding_repository import RedFlagFindingRepository
-        except Exception:
+
+        if not findings:
             return findings
-        try:
-            with sf() as session:
-                repo = RedFlagFindingRepository(session)
-                for f in findings:
-                    conf = getattr(f, "confidence_score", None)
-                    try:
-                        conf_dec = Decimal(str(conf)) if conf is not None else None
-                    except Exception:
-                        conf_dec = None
+        ws = workspace_id or next(
+            (
+                f.workspace_id
+                for f in findings
+                if getattr(f, "workspace_id", None) is not None
+            ),
+            None,
+        )
+
+        doc = document_id or next(
+            (
+                f.document_id
+                for f in findings
+                if getattr(f, "document_id", None) is not None
+            ),
+            None,
+        )
+
+        if ws is None:
+            return findings
+
+        from app.repositories.red_flag_finding_repository import (
+            RedFlagFindingRepository,
+        )
+
+        def finding_key(
+            flag_type,
+            title,
+            metric_id,
+            calculation_id,
+            metadata,
+        ):
+            metadata = metadata if isinstance(metadata, dict) else {}
+
+            rule = metadata.get("rule") or metadata.get("fact_type")
+            period = (
+                metadata.get("reporting_period")
+                or metadata.get("latest_period")
+                or metadata.get("period")
+            )
+
+            return (
+                flag_type,
+                title,
+                str(metric_id) if metric_id else None,
+                str(calculation_id) if calculation_id else None,
+                rule,
+                str(period) if period is not None else None,
+            )
+
+        with sf() as session:
+            repo = RedFlagFindingRepository(session)
+
+            if doc is not None:
+                existing_rows = repo.list_by_document(
+                    doc,
+                    workspace_id=ws,
+                    limit=10000,
+                    offset=0,
+                )
+            else:
+                existing_rows = repo.list_by_workspace(
+                    ws,
+                    limit=10000,
+                    offset=0,
+                )
+
+            existing_by_key = {}
+
+            for row in existing_rows:
+                row_metadata = row.finding_metadata or {}
+
+                key = finding_key(
+                    row.flag_type,
+                    row.title,
+                    row.financial_metric_id,
+                    row.financial_calculation_id,
+                    row_metadata,
+                )
+
+                existing_by_key.setdefault(key, row)
+
+            for finding in findings:
+                metadata = dict(
+                    getattr(finding, "finding_metadata", None)
+                    or getattr(finding, "metadata", None)
+                    or {}
+                )
+
+                metadata.update({
+                    "metric_name": getattr(finding, "metric_name", None),
+                    "metric_type": getattr(finding, "metric_type", None),
+                    "reporting_period": (
+                        str(finding.reporting_period)
+                        if getattr(finding, "reporting_period", None) is not None
+                        else None
+                    ),
+                    "fact": getattr(finding, "fact", None),
+                })
+
+                key = finding_key(
+                    getattr(finding, "flag_type", "red_flag"),
+                    getattr(finding, "title", None),
+                    getattr(finding, "financial_metric_id", None),
+                    getattr(finding, "financial_calculation_id", None),
+                    metadata,
+                )
+
+                conf = getattr(finding, "confidence_score", None)
+
+                try:
+                    conf_dec = Decimal(str(conf)) if conf is not None else None
+                except (ValueError, TypeError, ArithmeticError):
+                    conf_dec = None
+
+                row = existing_by_key.get(key)
+
+                fields = {
+                    "severity": getattr(finding, "severity", "medium"),
+                    "title": getattr(finding, "title", None),
+                    "description": getattr(finding, "description", None),
+                    "evidence": getattr(finding, "evidence", None),
+                    "source_excerpt": getattr(finding, "source_excerpt", None),
+                    "confidence_score": conf_dec,
+                    "detected_by": getattr(
+                        finding, "detected_by", "red_flag_agent"
+                    ),
+                    "finding_metadata": metadata,
+                }
+
+                if row is not None:
+                    for field_name, value in fields.items():
+                        setattr(row, field_name, value)
+
+                    # Preserve the existing resolution state and notes.
+                    finding.status = row.status
+                    finding.resolution_notes = row.resolution_notes
+                    finding.id = row.id
+
+                else:
                     row = repo.create(
                         workspace_id=ws,
-                        document_id=doc if doc is not None else getattr(f, "document_id", None),
-                        financial_metric_id=getattr(f, "financial_metric_id", None),
-                        financial_calculation_id=getattr(f, "financial_calculation_id", None),
-                        agent_run_id=agent_run_id if agent_run_id is not None else getattr(f, "agent_run_id", None),
-                        flag_type=getattr(f, "flag_type", "red_flag"),
-                        severity=getattr(f, "severity", "medium"),
-                        title=getattr(f, "title", None),
-                        description=getattr(f, "description", None),
-                        evidence=getattr(f, "evidence", None),
-                        source_excerpt=getattr(f, "source_excerpt", None),
-                        confidence_score=conf_dec,
-                        status=getattr(f, "status", "open"),
-                        detected_by=getattr(f, "detected_by", "red_flag_agent"),
-                        detected_at=getattr(f, "detected_at", None),
-                        resolution_notes=getattr(f, "resolution_notes", None),
-                        finding_metadata=getattr(f, "finding_metadata", None) or getattr(f, "metadata", None),
+                        document_id=(
+                            doc
+                            if doc is not None
+                            else getattr(finding, "document_id", None)
+                        ),
+                        financial_metric_id=getattr(
+                            finding, "financial_metric_id", None
+                        ),
+                        financial_calculation_id=getattr(
+                            finding, "financial_calculation_id", None
+                        ),
+                        agent_run_id=(
+                            agent_run_id
+                            if agent_run_id is not None
+                            else getattr(finding, "agent_run_id", None)
+                        ),
+                        flag_type=getattr(
+                            finding, "flag_type", "red_flag"
+                        ),
+                        status=getattr(finding, "status", "open"),
+                        resolution_notes=getattr(
+                            finding, "resolution_notes", None
+                        ),
+                        detected_at=getattr(finding, "detected_at", None),
                         commit=False,
+                        **fields,
                     )
-                    with contextlib.suppress(Exception):
-                        f.id = row.id
-                session.commit()
-        except Exception:
-            with contextlib.suppress(Exception):
-                session.rollback()
-        return findings
 
+                    finding.id = row.id
+                    existing_by_key[key] = row
+
+            if commit:
+                session.commit()
+            else:
+                session.flush()
+
+        return findings
     store_findings = persist_findings
     save_findings = persist_findings
 
@@ -874,27 +1054,66 @@ class RedFlagAgent:
             pass
         return self._load_from_db(workspace_id, document_id)
 
+    
     def _load_from_db(self, workspace_id: Any, document_id: Any):
         metrics, calcs = [], []
+
         if self.session_factory is None:
             return metrics, calcs
+
         try:
             from app.repositories.financial_calculation_repository import (
                 FinancialCalculationRepository,
             )
-            from app.repositories.financial_metric_repository import FinancialMetricRepository
+            from app.repositories.financial_metric_repository import (
+                FinancialMetricRepository,
+            )
         except Exception:
             return metrics, calcs
+
         try:
             with self.session_factory() as session:
+                metric_repo = FinancialMetricRepository(session)
+                calculation_repo = FinancialCalculationRepository(session)
+
                 if document_id is not None:
-                    metrics = FinancialMetricRepository(session).list_by_document(document_id, limit=100000, offset=0)
+                    metrics = metric_repo.list_by_document(
+                        document_id,
+                        workspace_id=workspace_id,
+                        limit=100000,
+                        offset=0,
+                    )
+
+                    if workspace_id is not None:
+                        calcs = calculation_repo.list_by_document(
+                            workspace_id,
+                            document_id,
+                            limit=100000,
+                            offset=0,
+                        )
+
                 elif workspace_id is not None:
-                    metrics = FinancialMetricRepository(session).list_by_workspace(workspace_id, limit=100000, offset=0)
-                if workspace_id is not None:
-                    calcs = FinancialCalculationRepository(session).list_by_workspace(workspace_id, limit=100000, offset=0)
+                    metrics = metric_repo.list_by_workspace(
+                        workspace_id,
+                        limit=100000,
+                        offset=0,
+                    )
+
+                    calcs = calculation_repo.list_by_workspace(
+                        workspace_id,
+                        limit=100000,
+                        offset=0,
+                    )
+
         except Exception:
+            logger.exception(
+                "Failed to load financial metrics/calculations "
+                "for workspace=%s, document=%s",
+                workspace_id,
+                document_id,
+            )
             return [], []
+
         return list(metrics or []), list(calcs or [])
 
     def _coerce_finding(self, value: Any, ctx: dict[str, Any]) -> RedFlagFinding:
@@ -1115,11 +1334,56 @@ class RedFlagAgent:
                 ))
         return findings
 
+    def _rule_declining_profit(self, ctx: dict[str, Any]) -> list[RedFlagFinding]:
+        metrics = ctx.get("metrics") or []
+        findings = []
+        for p_type, label in [("net_income", "Net Income"), ("operating_income", "Operating Income")]:
+            profit_series = _series_from_metrics(metrics, p_type)
+            if len(profit_series) >= 2:
+                prev_period, prev_val = profit_series[-2]
+                last_period, last_val = profit_series[-1]
+                if prev_val > 0 and last_val < prev_val:
+                    drop = prev_val - last_val
+                    drop_pct = (drop / prev_val) * Decimal("100")
+                    if drop_pct >= 50:
+                        sev = "critical"
+                    elif drop_pct >= 25:
+                        sev = "high"
+                    elif drop_pct >= 10:
+                        sev = "medium"
+                    else:
+                        sev = "low"
+                    fact = (f"{label} declined from {prev_val} to {last_val} "
+                            f"({drop_pct:.1f}%) between {prev_period} and {last_period}.")
+                    interpretation = (f"Significant decline in {label.lower()} signals earnings pressure, "
+                                      "margin compression, or rising operating costs.")
+                    cits = []
+                    for m in _metrics_of_type(metrics, p_type):
+                        if _reporting_period(m) in (prev_period, last_period):
+                            cits.extend(_citations(m))
+                    evidence = {
+                        "rule": "declining_profit",
+                        "metric_type": p_type,
+                        "previous_period": str(prev_period),
+                        "previous_value": str(prev_val),
+                        "latest_period": str(last_period),
+                        "latest_value": str(last_val),
+                        "drop_amount": str(drop),
+                        "drop_percentage": f"{drop_pct:.1f}%",
+                        "source_citations": cits,
+                    }
+                    findings.append(self._make_finding(
+                        ctx, "declining_profit", sev,
+                        f"Declining {label}", fact, interpretation, evidence, cits,
+                        metric_name=p_type, metric_type=p_type, reporting_period=last_period,
+                    ))
+        return findings
+
     def _rule_rising_debt(self, ctx: dict[str, Any]) -> list[RedFlagFinding]:
         metrics = ctx.get("metrics") or []
         calcs = ctx.get("calculations") or []
         findings = []
-        debt_series = _series_from_metrics(metrics, "total_debt", "debt", "total_liabilities", "liabilities")
+        debt_series = _series_from_metrics(metrics, "total_debt", "debt")
         if len(debt_series) >= 2:
             prev_period, prev_val = debt_series[-2]
             last_period, last_val = debt_series[-1]
@@ -1141,7 +1405,7 @@ class RedFlagAgent:
                 interpretation = ("Rising debt increases financial leverage and debt-service burden; "
                                   "sustainability of the capital structure should be reviewed.")
                 cits = []
-                for m in _metrics_of_type(metrics, "total_debt", "debt", "total_liabilities", "liabilities"):
+                for m in _metrics_of_type(metrics, "total_debt", "debt"):
                     if _reporting_period(m) in (prev_period, last_period):
                         cits.extend(_citations(m))
                 evidence = {

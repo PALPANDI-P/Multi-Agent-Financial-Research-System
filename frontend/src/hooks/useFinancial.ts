@@ -15,6 +15,8 @@ import {
   runResearch,
   updateRedFlagFinding,
   validateCitation,
+  analyzeDocument,
+ 
 } from '../api/financial'
 import type { FinancialAgentResult, ForecastResult } from '../api/types'
 
@@ -109,6 +111,26 @@ export function useAnalyzeRedFlags(workspaceId: string) {
     },
   })
 }
+export function useAnalyzeDocument(workspaceId: string, documentId: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: () => analyzeDocument(workspaceId, documentId),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: financialKeys.metrics(workspaceId, { document_id: documentId }),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: financialKeys.calculations(workspaceId, { document_id: documentId }),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: financialKeys.redFlags(workspaceId, { document_id: documentId }),
+        }),
+      ])
+    },
+  })
+}
 
 export function useResearch(workspaceId: string) {
   return useMutation<FinancialAgentResult, unknown, Parameters<typeof runResearch>[1]>({
@@ -128,9 +150,9 @@ export function useGenerateReport(workspaceId: string) {
   })
 }
 
-export function useValidateCitation() {
+export function useValidateCitation(workspaceId?: string) {
   return useMutation({
-    mutationFn: (payload: Record<string, unknown>) => validateCitation(payload),
+    mutationFn: (payload: Record<string, unknown>) => validateCitation(payload, workspaceId),
   })
 }
 

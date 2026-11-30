@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { describeError } from '../api/client'
 import type { DocumentRead } from '../api/types'
+import { listDocuments } from '../api/documents'
+import { analyzeDocument } from '../api/financial'
 import {
   Alert,
   Badge,
@@ -52,6 +54,8 @@ export function WorkspaceDetailPage() {
   const [actionError, setActionError] = useState<{ message: string; code: string } | null>(null)
   const [retryNotice, setRetryNotice] = useState<string | null>(null)
   const [retryingDocumentId, setRetryingDocumentId] = useState<string | null>(null)
+  const [analysisRunning, setAnalysisRunning] = useState(false)
+
 
   const debouncedCompany = useDebouncedValue(companyFilter, 300)
   const debouncedType = useDebouncedValue(typeFilter, 300)
@@ -71,6 +75,24 @@ export function WorkspaceDetailPage() {
 
   const documentsQuery = useDocuments(workspaceId, documentParams)
   const retryDocument = useRetryDocument(workspaceId)
+  const handleRetry = async (document: DocumentRead) => {
+  setRetryingDocumentId(document.id)
+  setRetryNotice(null)
+  setActionError(null)
+
+  try {
+    await retryDocument.mutateAsync(document.id)
+    setRetryNotice(`Retry started for ${document.original_filename}.`)
+  } catch (error) {
+    const details = describeError(error)
+    setActionError({
+      message: details.message,
+      code: details.code,
+    })
+  } finally {
+    setRetryingDocumentId(null)
+  }
+}
 
   const workspace = workspaceQuery.data
   const documents = documentsQuery.data?.items ?? []
@@ -78,21 +100,73 @@ export function WorkspaceDetailPage() {
   const workspaceError = workspaceQuery.error ? describeError(workspaceQuery.error) : null
   const documentsError = documentsQuery.error ? describeError(documentsQuery.error) : null
 
-  const handleRetry = async (document: DocumentRead) => {
-    setActionError(null)
-    setRetryNotice(null)
-    setRetryingDocumentId(document.id)
-    try {
-      const response = await retryDocument.mutateAsync(document.id)
-      setRetryNotice(
-        `Retry accepted for “${document.original_filename}” — status: ${response.processing_status}, attempt ${response.attempt_count}, job ${response.job_id}.`,
-      )
-    } catch (caught) {
-      setActionError(describeError(caught))
-    } finally {
-      setRetryingDocumentId(null)
+  const handleOpenAnalysis = async () => {
+  if (analysisRunning) return
+
+  setAnalysisRunning(true)
+  setActionError(null)
+
+  try {
+    const allDocuments: DocumentRead[] = []
+    const pageSize = 50
+    let offset = 0
+    let total = 0
+
+    // Fetch all workspace documents.
+    do {
+      const response = await listDocuments(workspaceId, {
+        limit: pageSize,
+        offset,
+      })
+
+      allDocuments.push(...response.items)
+      total = response.total
+      offset += response.items.length
+
+      if (response.items.length === 0) break
+    } while (offset < total)
+
+    // Select successfully processed documents.
+    const completedDocuments = allDocuments.filter(
+      (document) => document.processing_status.toLowerCase() === 'completed',
+    )
+
+    let succeeded = 0
+    let failed = 0
+
+    // Run calculations and red-flag analysis sequentially.
+    for (const document of completedDocuments) {
+      try {
+        await analyzeDocument(workspaceId, document.id)
+        succeeded++
+      } catch (error) {
+        failed++
+        console.error(
+          `Analysis failed for ${document.original_filename}:`,
+          error,
+        )
+      }
     }
+
+    navigate(`/app/workspaces/${workspaceId}/analysis`, {
+      state: {
+        analysisSummary: {
+          total: completedDocuments.length,
+          succeeded,
+          failed,
+        },
+      },
+    })
+  } catch (error) {
+    console.error('Workspace analysis failed:', error)
+    setActionError({
+      message: 'Unable to process workspace documents. Please try again.',
+      code: 'analysis_failed',
+    })
+  } finally {
+    setAnalysisRunning(false)
   }
+}
 
   if (workspaceQuery.isPending) {
     return (
@@ -336,10 +410,16 @@ export function WorkspaceDetailPage() {
           title="Financial analysis"
           description="Metrics, red flags, research, comparison, reports and citations."
           actions={
-            <Link to={`/app/workspaces/${workspace.id}/analysis`}>
-              <Button variant="primary" size="sm">Open analysis</Button>
-            </Link>
-          }
+  <Button
+    variant="primary"
+    size="sm"
+    onClick={handleOpenAnalysis}
+    loading={analysisRunning}
+    disabled={analysisRunning}
+  >
+    Open analysis
+  </Button>
+}
         />
         <CardBody>
           <p className="text-small text-ink-muted">

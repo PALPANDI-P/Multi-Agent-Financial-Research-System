@@ -107,3 +107,21 @@ class ChunkRepository:
             .offset(offset)
         )
         return list(self._session.execute(statement).scalars().all())
+
+    def list_by_workspace(
+        self,
+        workspace_id: UUID,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[DocumentChunk]:
+        """Return a page of chunks belonging to all documents in *workspace_id*."""
+        statement = (
+            select(DocumentChunk)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(Document.workspace_id == workspace_id)
+            .order_by(DocumentChunk.created_at.desc(), DocumentChunk.chunk_index.asc())
+            .limit(limit)
+            .offset(offset)
+        )
+        return list(self._session.execute(statement).scalars().all())

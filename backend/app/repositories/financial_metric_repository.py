@@ -54,9 +54,26 @@ class FinancialMetricRepository:
         stmt = select(FinancialMetric).where(FinancialMetric.workspace_id == workspace_id).offset(offset).limit(limit)
         return list(self._session.scalars(stmt))
 
-    def list_by_document(self, document_id: UUID, *, limit=100, offset=0) -> list[FinancialMetric]:
-        stmt = select(FinancialMetric).where(FinancialMetric.document_id == document_id).offset(offset).limit(limit)
+    def list_by_document(
+        self,
+        document_id: UUID,
+        *,
+        workspace_id: UUID | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[FinancialMetric]:
+        stmt = select(FinancialMetric).where(
+            FinancialMetric.document_id == document_id
+        )
+
+        if workspace_id is not None:
+            stmt = stmt.where(
+                FinancialMetric.workspace_id == workspace_id
+            )
+
+        stmt = stmt.offset(offset).limit(limit)
         return list(self._session.scalars(stmt))
+    
 
     def delete_by_document(self, document_id: UUID, *, commit=True) -> None:
         rows = self.list_by_document(document_id, limit=100000, offset=0)

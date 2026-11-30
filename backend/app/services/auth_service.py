@@ -541,7 +541,10 @@ class AuthService:
                 raise AuthenticationError(SESSION_INVALID_MESSAGE)
             if row.revoked_at is not None:
                 raise AuthenticationError(SESSION_INVALID_MESSAGE)
-            if row.expires_at <= utcnow():
+            expires_at = row.expires_at
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=UTC)
+            if expires_at <= utcnow():
                 raise AuthenticationError(SESSION_INVALID_MESSAGE)
 
             user = UserRepository(session).get(row.user_id)

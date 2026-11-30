@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { DocumentRead } from '../../api/types'
+
 import {
   Button,
   EmptyState,
@@ -69,7 +70,7 @@ export function DocumentList({
   emptyAction,
 }: DocumentListProps) {
   const [pendingRemoval, setPendingRemoval] = useState<DocumentRead | null>(null)
-
+ 
   if (isLoading) {
     return <SkeletonRows rows={5} />
   }
@@ -86,6 +87,8 @@ export function DocumentList({
 
   return (
     <>
+     
+        
       {/* Wide viewports: a real table. */}
       <div className="hidden lg:block">
         <Table caption="Documents in this workspace" minWidth="min-w-[60rem]">
@@ -173,30 +176,31 @@ export function DocumentList({
                   </TableCell>
 
                   <TableCell className="px-3 sm:px-4">
-                    <div className="flex shrink-0 items-center justify-end gap-1 whitespace-nowrap transition-opacity duration-150 lg:opacity-0 lg:group-hover:opacity-100 lg:focus-within:opacity-100">
-                      {isFailedStatus(document.processing_status) ? (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          className="px-2.5"
-                          leadingIcon={<RefreshIcon size={14} />}
-                          loading={retryingDocumentId === document.id}
-                          loadingLabel="Retrying…"
-                          onClick={() => onRetry(document)}
-                        >
-                          Retry
-                        </Button>
-                      ) : null}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="px-2.5"
-                        leadingIcon={<TrashIcon size={14} />}
-                        onClick={() => setPendingRemoval(document)}
-                      >
-                        Remove
-                      </Button>
-                    </div>
+                   <div className="flex shrink-0 items-center justify-end gap-1 whitespace-nowrap transition-opacity duration-150 lg:opacity-0 lg:group-hover:opacity-100 lg:focus-within:opacity-100">
+  {isFailedStatus(document.processing_status) ? (
+    <Button
+      variant="secondary"
+      size="sm"
+      leadingIcon={<RefreshIcon size={14} />}
+      loading={retryingDocumentId === document.id}
+      loadingLabel="Retrying…"
+      onClick={() => onRetry(document)}
+    >
+      Retry
+    </Button>
+  ) : null}
+
+ 
+  <Button
+    variant="ghost"
+    size="sm"
+    className="px-2.5"
+    leadingIcon={<TrashIcon size={14} />}
+    onClick={() => setPendingRemoval(document)}
+  >
+    Remove
+  </Button>
+</div>
                   </TableCell>
                 </TableRow>
               )

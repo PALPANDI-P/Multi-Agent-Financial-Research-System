@@ -70,3 +70,12 @@ fastembed_cache/
 
 # ---- Keep the Kilo agent configuration tracked ----
 !.kilo/
+
+# ---- Temporary and backup files ----
+*.backup
+*.pre_*
+*.before_*
+.venv_old/
+backend/app/agents/*previous*.txt
+
+

@@ -102,9 +102,51 @@ export function ReportGenerator({ workspaceId }: ReportGeneratorProps) {
 
   const error = report.error ? describeError(report.error) : null
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
 
     if (downloadUrl) {
+
+      try {
+
+        // Use direct fetch with bearer token if available, or browser navigation
+
+        const token = localStorage.getItem('access_token') || sessionStorage.getItem('access_token')
+
+        const response = await fetch(downloadUrl, {
+
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+
+        })
+
+        if (response.ok) {
+
+          const blob = await response.blob()
+
+          const blobUrl = URL.createObjectURL(blob)
+
+          const anchor = document.createElement('a')
+
+          anchor.href = blobUrl
+
+          anchor.download = `${title.trim() || 'financial-report'}.pdf`
+
+          document.body.appendChild(anchor)
+
+          anchor.click()
+
+          document.body.removeChild(anchor)
+
+          URL.revokeObjectURL(blobUrl)
+
+          return
+
+        }
+
+      } catch {
+
+        // Fallback to window.open
+
+      }
 
       window.open(downloadUrl, '_blank', 'noopener,noreferrer')
 

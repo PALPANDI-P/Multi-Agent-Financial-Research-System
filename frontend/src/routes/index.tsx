@@ -39,6 +39,7 @@ export const routes = [
       { index: true, element: <DashboardPage /> },
       { path: 'workspaces/:id', element: <WorkspaceDetailPage /> },
       { path: 'workspaces/:id/analysis', element: <FinancialAnalysisPage /> },
+      { path: 'workspaces/:id/documents/:documentId/analysis', element: <FinancialAnalysisPage /> },
     ],
   },
   { path: '/workspaces/:id', element: <LegacyWorkspaceRedirect /> },

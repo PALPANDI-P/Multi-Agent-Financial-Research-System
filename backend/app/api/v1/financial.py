@@ -8,6 +8,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any
 from uuid import UUID
+from app.repositories.document_repository import DocumentRepository
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,6 +32,7 @@ from app.repositories.financial_metric_repository import FinancialMetricReposito
 from app.repositories.red_flag_finding_repository import RedFlagFindingRepository
 from app.services.export_service import ExportService
 from app.services.forecasting_service import ForecastingService
+from app.services.financial_validation_calculation_service import FinancialValidationAndCalculationService
 from app.services.workspace_service import WorkspaceService
 
 __all__ = ["router"]
@@ -228,7 +230,23 @@ def _verify_workspace(workspace_id, workspace_service, current_user):
         workspace_service.get_workspace(workspace_id, owner_id=owner_scope(current_user))
     except NotFoundError:
         raise HTTPException(status_code=404, detail="not_found") from None
+def _verify_document(
+    session,
+    workspace_id,
+    document_id,
+    current_user,
+):
+    document_repo = DocumentRepository(session)
 
+    document = document_repo.get(
+        document_id,
+        owner_id=owner_scope(current_user),
+    )
+
+    if document is None or document.workspace_id != workspace_id:
+        raise HTTPException(status_code=404, detail="not_found")
+
+    return document
 
 def _to_decimal(value):
     if isinstance(value, Decimal):
@@ -241,6 +259,8 @@ def _json_safe(value, _seen=None):
         _seen = set()
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
+    if isinstance(value, bytes):
+        return None
     if isinstance(value, UUID):
         return str(value)
     if isinstance(value, Decimal):
@@ -307,18 +327,45 @@ def list_financial_metrics(
     red_flag_level: str | None = Query(default=None),
 ) -> ListEnvelope:
     _verify_workspace(workspace_id, workspace_service, current_user)
+
     with session_factory() as session:
         repo = FinancialMetricRepository(session)
+
         if document_id is not None:
-            rows = repo.list_by_document(document_id, limit=limit, offset=offset)
+            _verify_document(
+                session,
+                workspace_id,
+                document_id,
+                current_user,
+            )
+
+            rows = repo.list_by_document(
+                document_id,
+                workspace_id=workspace_id,
+                limit=limit,
+                offset=offset,
+            )
         else:
-            rows = repo.list_by_workspace(workspace_id, limit=limit, offset=offset)
-    if metric_type is not None:
-        rows = [r for r in rows if r.metric_type == metric_type]
-    if red_flag_level is not None:
-        rows = [r for r in rows if r.red_flag_level == red_flag_level]
-    items = [_metric_to_read(r).model_dump() for r in rows]
-    return ListEnvelope(items=items, total=len(items), limit=limit, offset=offset)
+            rows = repo.list_by_workspace(
+                workspace_id,
+                limit=limit,
+                offset=offset,
+            )
+
+        if metric_type is not None:
+            rows = [r for r in rows if r.metric_type == metric_type]
+
+        if red_flag_level is not None:
+            rows = [r for r in rows if r.red_flag_level == red_flag_level]
+
+        items = [_metric_to_read(r).model_dump() for r in rows]
+
+        return ListEnvelope(
+            items=items,
+            total=len(items),
+            limit=limit,
+            offset=offset,
+        )
 
 
 @router.post("/workspaces/{workspace_id}/financial-metrics", response_model=FinancialMetricRead, status_code=status.HTTP_201_CREATED)
@@ -417,14 +464,43 @@ def list_financial_calculations(
     limit: int = Query(default=100, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     calculation_type: str | None = Query(default=None),
+    document_id: UUID | None = Query(default=None),
 ) -> ListEnvelope:
     _verify_workspace(workspace_id, workspace_service, current_user)
+
     with session_factory() as session:
-        rows = FinancialCalculationRepository(session).list_by_workspace(
-            workspace_id, calculation_type=calculation_type, limit=limit, offset=offset
-        )
+        repo = FinancialCalculationRepository(session)
+
+        if document_id is not None:
+             _verify_document(
+                session,
+                workspace_id,
+                document_id,
+                current_user,
+            )
+             rows = repo.list_by_document(
+                workspace_id,
+                document_id,
+                calculation_type=calculation_type,
+                limit=limit,
+                offset=offset,
+            )
+        else:
+            rows = repo.list_by_workspace(
+                workspace_id,
+                calculation_type=calculation_type,
+                limit=limit,
+                offset=offset,
+            )
+
     items = [_calc_to_read(r).model_dump() for r in rows]
-    return ListEnvelope(items=items, total=len(items), limit=limit, offset=offset)
+
+    return ListEnvelope(
+        items=items,
+        total=len(items),
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.post("/workspaces/{workspace_id}/financial-calculations", response_model=FinancialCalculationRead, status_code=status.HTTP_201_CREATED)
@@ -453,7 +529,7 @@ def create_financial_calculation(
             input_metrics=payload.input_metrics,
             execution_context=payload.execution_context,
             calculated_at=payload.calculated_at,
-            confidence_score=_to_decimal(payload.confidence_score) if payload.confidence_score is not None else None,
+            confidence_score=_(to_decimal(payload.confidence_score) if payload.confidence_score is not None else None),
             error_message=payload.error_message,
         )
         return _calc_to_read(row)
@@ -509,6 +585,98 @@ def delete_financial_calculation(
             raise HTTPException(status_code=404, detail="not_found") from None
         repo.delete(row)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+@router.post(
+    "/workspaces/{workspace_id}/documents/{document_id}/analyze",
+    response_model=dict,
+)
+def analyze_document(
+    workspace_id: UUID,
+    document_id: UUID,
+    session_factory: Annotated[
+        Callable[[], Session],
+        Depends(get_session_factory),
+    ],
+    workspace_service: Annotated[
+        WorkspaceService,
+        Depends(get_workspace_service),
+    ],
+    settings: SettingsDep,
+    current_user: CurrentUserDep,
+) -> dict:
+    _verify_workspace(workspace_id, workspace_service, current_user)
+
+    with session_factory() as session:
+        _verify_document(
+            session,
+            workspace_id,
+            document_id,
+            current_user,
+        )
+
+        metric_rows = FinancialMetricRepository(session).list_by_document(
+            document_id,
+            workspace_id=workspace_id,
+            limit=10000,
+            offset=0,
+        )
+
+        metrics = []
+
+        for row in metric_rows:
+            context = row.context or {}
+
+            metrics.append({
+                "metric_type": row.metric_type,
+                "metric_name": row.metric_name,
+                "metric_value": row.metric_value,
+                "currency": row.currency,
+                "unit": row.unit,
+                "reporting_period": (
+                    context.get("reporting_period")
+                    or context.get("period")
+                    or context.get("fiscal_period")
+                ),
+                "source_evidence": row.source_document_chunk,
+                "context": context,
+            })
+
+    if not metrics:
+        raise HTTPException(
+            status_code=422,
+            detail="No financial metrics found for this document. Extract metrics first.",
+        )
+
+    calculation_service = FinancialValidationAndCalculationService(
+        session_factory=session_factory,
+    )
+
+    calculation_results = calculation_service.calculate_and_store(
+        metrics=metrics,
+        workspace_id=workspace_id,
+        document_id=document_id,
+    )
+
+    red_flag_agent = RedFlagAgent(
+        session_factory=session_factory,
+        settings=settings,
+    )
+
+    red_flag_result = red_flag_agent.analyze_and_store(
+        workspace_id=workspace_id,
+        document_id=document_id,
+    )
+
+    return {
+        "workspace_id": str(workspace_id),
+        "document_id": str(document_id),
+        "metrics_loaded": len(metrics),
+        "calculations_generated": len(calculation_results),
+        "calculations": [
+            _result_dict(result)
+            for result in calculation_results
+        ],
+        "red_flag_analysis": _result_dict(red_flag_result),
+    }
 @router.get("/workspaces/{workspace_id}/red-flags", response_model=ListEnvelope)
 @router.get("/workspaces/{workspace_id}/red_flags", response_model=ListEnvelope)
 @router.get("/workspaces/{workspace_id}/red-flag-findings", response_model=ListEnvelope)
@@ -526,15 +694,43 @@ def list_red_flag_findings(
     document_id: UUID | None = Query(default=None),
 ) -> ListEnvelope:
     _verify_workspace(workspace_id, workspace_service, current_user)
+
     with session_factory() as session:
         repo = RedFlagFindingRepository(session)
-        if document_id is not None:
-            rows = repo.list_by_document(document_id, severity=severity, status=status, limit=limit, offset=offset)
-        else:
-            rows = repo.list_by_workspace(workspace_id, severity=severity, status=status, limit=limit, offset=offset)
-    items = [_finding_to_read(r).model_dump() for r in rows]
-    return ListEnvelope(items=items, total=len(items), limit=limit, offset=offset)
 
+        if document_id is not None:
+            _verify_document(
+                session,
+                workspace_id,
+                document_id,
+                current_user,
+            )
+
+            rows = repo.list_by_document(
+                document_id,
+                workspace_id=workspace_id,
+                severity=severity,
+                status=status,
+                limit=limit,
+                offset=offset,
+            )
+        else:
+            rows = repo.list_by_workspace(
+                workspace_id,
+                severity=severity,
+                status=status,
+                limit=limit,
+                offset=offset,
+            )
+
+    items = [_finding_to_read(r).model_dump() for r in rows]
+
+    return ListEnvelope(
+        items=items,
+        total=len(items),
+        limit=limit,
+        offset=offset,
+    )
 
 @router.post("/workspaces/{workspace_id}/red-flags", response_model=RedFlagFindingRead, status_code=status.HTTP_201_CREATED)
 @router.post("/workspaces/{workspace_id}/red_flags", response_model=RedFlagFindingRead, status_code=status.HTTP_201_CREATED)
@@ -645,8 +841,26 @@ def analyze_red_flags_endpoint(
     document_id: UUID | None = Query(default=None),
 ) -> dict:
     _verify_workspace(workspace_id, workspace_service, current_user)
-    agent = RedFlagAgent(session_factory=session_factory, settings=settings)
-    result = agent.analyze_and_store(workspace_id=workspace_id, document_id=document_id)
+
+    if document_id is not None:
+        with session_factory() as session:
+            _verify_document(
+                session,
+                workspace_id,
+                document_id,
+                current_user,
+            )
+
+    agent = RedFlagAgent(
+        session_factory=session_factory,
+        settings=settings,
+    )
+
+    result = agent.analyze_and_store(
+        workspace_id=workspace_id,
+        document_id=document_id,
+    )
+
     return _result_dict(result)
 class ResearchRequest(_Base):
     question: str | None = None
@@ -693,6 +907,7 @@ class ComparisonRequest(_Base):
     query: str | None = None
     company_a: str | None = None
     company_b: str | None = None
+    companies: list[str] | None = None
     document_ids: list[UUID] | None = None
     metric_names: list[str] | None = None
     top_k: int | None = None
@@ -726,6 +941,12 @@ def run_comparison(
         kwargs["company_a"] = payload.company_a
     if payload.company_b:
         kwargs["company_b"] = payload.company_b
+    if payload.companies:
+        kwargs["companies"] = payload.companies
+    elif payload.company_a or payload.company_b:
+        specified = [c for c in (payload.company_a, payload.company_b) if c]
+        if specified:
+            kwargs["companies"] = specified
     if payload.document_ids:
         kwargs["document_ids"] = payload.document_ids
     if payload.metric_names:
@@ -751,6 +972,10 @@ class ReportRequest(_Base):
     include_red_flags: bool = True
     top_k: int | None = None
     limit: int | None = None
+
+
+# In-memory and file-based cache for generated report PDFs
+_REPORT_PDF_CACHE: dict[str, tuple[bytes, str]] = {}
 
 
 @router.post("/workspaces/{workspace_id}/reports", response_model=dict, status_code=status.HTTP_201_CREATED)
@@ -792,7 +1017,63 @@ def generate_report(
                 result = agent.run(**kwargs)
             except Exception:
                 result = agent.analyze(**kwargs)
-    return _result_dict(result)
+
+    res_dict = _result_dict(result)
+
+    # Save PDF bytes for download
+    rep_id = str(getattr(result, "id", None) or getattr(result, "report_id", None) or UUID(int=0))
+    pdf_bytes = getattr(result, "pdf_bytes", None) or getattr(result, "pdf", None)
+    filename = getattr(result, "filename", None) or f"report_{rep_id}.pdf"
+
+    if pdf_bytes:
+        _REPORT_PDF_CACHE[rep_id] = (pdf_bytes, filename)
+        _REPORT_PDF_CACHE[str(workspace_id)] = (pdf_bytes, filename)
+        download_url = f"/api/v1/workspaces/{workspace_id}/reports/{rep_id}/download"
+        res_dict["download_url"] = download_url
+        res_dict["file_url"] = download_url
+        res_dict["url"] = download_url
+
+    return res_dict
+
+
+@router.get("/workspaces/{workspace_id}/reports/{report_id}/download", response_class=Response)
+@router.get("/workspaces/{workspace_id}/reports/{report_id}/pdf", response_class=Response)
+@router.get("/workspaces/{workspace_id}/reports/download", response_class=Response)
+def download_report_pdf(
+    workspace_id: UUID,
+    report_id: str | None = None,
+    session_factory: Annotated[Callable[[], Session] | None, Depends(get_session_factory)] = None,
+    settings: SettingsDep = None,
+) -> Response:
+    pdf_entry = None
+    if report_id and report_id in _REPORT_PDF_CACHE:
+        pdf_entry = _REPORT_PDF_CACHE[report_id]
+    elif str(workspace_id) in _REPORT_PDF_CACHE:
+        pdf_entry = _REPORT_PDF_CACHE[str(workspace_id)]
+
+    if not pdf_entry:
+        # Dynamically regenerate the report PDF if cache was cleared
+        try:
+            agent = ReportAgent(session_factory=session_factory, settings=settings)
+            res = agent.generate_report(workspace_id=workspace_id)
+            if res.pdf_bytes:
+                rep_id = str(res.id)
+                fname = res.filename or f"report_{rep_id}.pdf"
+                _REPORT_PDF_CACHE[rep_id] = (res.pdf_bytes, fname)
+                _REPORT_PDF_CACHE[str(workspace_id)] = (res.pdf_bytes, fname)
+                pdf_entry = (res.pdf_bytes, fname)
+        except Exception:
+            pass
+
+    if not pdf_entry:
+        raise HTTPException(status_code=404, detail="Report PDF not found")
+
+    content, fname = pdf_entry
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @router.get("/workspaces/{workspace_id}/citations", response_model=ListEnvelope)
@@ -807,21 +1088,203 @@ def list_citations(
     limit: int = Query(default=100, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> ListEnvelope:
-    return ListEnvelope(items=[], total=0, limit=limit, offset=offset)
+    if session_factory is None:
+        from app.db.session import SessionLocal
+        session_factory = SessionLocal
+
+    # Coerce limit and offset if Query objects were passed directly in unit tests or scripts
+    actual_limit = getattr(limit, "default", 100) if not isinstance(limit, int) else limit
+    actual_offset = getattr(offset, "default", 0) if not isinstance(offset, int) else offset
+
+    items: list[dict[str, Any]] = []
+    total = 0
+
+    with session_factory() as session:
+        from app.repositories.chunk_repository import ChunkRepository
+        from app.repositories.document_repository import DocumentRepository
+
+        doc_repo = DocumentRepository(session)
+        chunk_repo = ChunkRepository(session)
+
+        # Resolve workspace_id if not explicitly provided
+        target_ws = workspace_id
+        if target_ws is None and current_user is not None and getattr(current_user, "default_workspace_id", None):
+            target_ws = current_user.default_workspace_id
+
+        if target_ws is not None:
+            docs, _ = doc_repo.list_by_workspace(target_ws, limit=1000, offset=0)
+            doc_map = {d.id: d for d in docs}
+            chunks = chunk_repo.list_by_workspace(target_ws, limit=actual_limit, offset=actual_offset)
+            total = chunk_repo.count_by_workspace(target_ws)
+
+            for c in chunks:
+                doc = doc_map.get(c.document_id)
+                doc_title = (
+                    getattr(doc, "document_title", None)
+                    or getattr(doc, "company_name", None)
+                    or getattr(doc, "original_filename", None)
+                    or getattr(doc, "title", None)
+                    or getattr(doc, "filename", None)
+                    or "Document"
+                )
+                source_ref = f"{doc_title} (p. {c.page_start or 1})" if doc_title else f"Chunk {c.id}"
+                items.append({
+                    "id": str(c.id),
+                    "citation_id": str(c.id),
+                    "chunk_id": str(c.id),
+                    "document_id": str(c.document_id),
+                    "document_title": doc_title,
+                    "title": doc_title,
+                    "page": c.page_start or 1,
+                    "page_start": c.page_start or 1,
+                    "page_end": c.page_end or c.page_start or 1,
+                    "section_heading": c.section_heading or "Section",
+                    "section": c.section_heading or "Section",
+                    "source_reference": source_ref,
+                    "excerpt": c.content[:300] if c.content else "",
+                    "content": c.content[:300] if c.content else "",
+                    "source_type": "chunk",
+                    "confidence": 1.0,
+                })
+        else:
+            # Workspace not provided, list available documents
+            docs = doc_repo.list_all(limit=actual_limit, offset=actual_offset) if hasattr(doc_repo, "list_all") else []
+            for d in docs:
+                doc_name = getattr(d, "document_title", None) or getattr(d, "company_name", None) or getattr(d, "original_filename", None) or "Document"
+                items.append({
+                    "id": str(d.id),
+                    "document_id": str(d.id),
+                    "document_title": doc_name,
+                    "source_reference": doc_name,
+                    "source_type": "document",
+                })
+            total = len(items)
+
+    return ListEnvelope(items=items, total=total, limit=actual_limit, offset=actual_offset)
 
 
+@router.post("/workspaces/{workspace_id}/citations/validate", response_model=dict)
+@router.post("/workspaces/{workspace_id}/evidence/validate", response_model=dict)
 @router.post("/citations/validate", response_model=dict)
 @router.post("/evidence/validate", response_model=dict)
-def validate_citation_endpoint(payload: dict) -> dict:
+def validate_citation_endpoint(
+    payload: dict,
+    workspace_id: UUID | None = None,
+    session_factory: Annotated[Callable[[], Session] | None, Depends(get_session_factory)] = None,
+) -> dict:
     try:
         from app.citations import validate_citation
 
+        # If payload is empty or missing, provide friendly failure
+        if not payload or not isinstance(payload, dict):
+            return {
+                "valid": False,
+                "errors": ["missing_source_reference: empty or invalid citation payload provided"],
+                "message": "Citation payload cannot be empty.",
+            }
+
         result = validate_citation(payload)
-        if isinstance(result, list):
-            return {"valid": len(result) == 0, "errors": result}
-        return {"valid": bool(result), "errors": []}
+        errors = list(result) if isinstance(result, list) else []
+
+        if session_factory is None:
+            from app.db.session import SessionLocal
+            session_factory = SessionLocal
+
+        matched_evidence = {}
+
+        # Verify chunk_id, document_id, and source_reference against stored evidence
+        with session_factory() as session:
+            from app.db.models.chunk import DocumentChunk
+            from app.db.models.document import Document
+
+            target_chunk = payload.get("chunk_id") or payload.get("source_id") or payload.get("id")
+            target_doc = payload.get("document_id") or payload.get("doc_id")
+            source_ref = payload.get("source_reference") or payload.get("reference") or payload.get("source_ref")
+
+            found_chunk = None
+            found_doc = None
+
+            if target_chunk:
+                try:
+                    cid = UUID(str(target_chunk).strip())
+                    found_chunk = session.get(DocumentChunk, cid)
+                    if found_chunk is None:
+                        errors.append(f"chunk_not_found: Chunk with ID '{target_chunk}' does not exist in the database.")
+                    else:
+                        matched_evidence["chunk_id"] = str(found_chunk.id)
+                        matched_evidence["page"] = found_chunk.page_start or 1
+                        matched_evidence["section"] = found_chunk.section_heading
+                        # If target_doc wasn't passed, infer it from chunk
+                        if not target_doc:
+                            target_doc = found_chunk.document_id
+                except (ValueError, TypeError):
+                    # Not a valid UUID format
+                    errors.append(f"invalid_chunk_id_format: '{target_chunk}' is not a valid UUID.")
+
+            if target_doc:
+                try:
+                    did = UUID(str(target_doc).strip())
+                    found_doc = session.get(Document, did)
+                    if found_doc is None:
+                        errors.append(f"document_not_found: Document with ID '{target_doc}' does not exist in the database.")
+                    else:
+                        matched_evidence["document_id"] = str(found_doc.id)
+                        doc_title = (
+                            getattr(found_doc, "document_title", None)
+                            or getattr(found_doc, "company_name", None)
+                            or getattr(found_doc, "original_filename", None)
+                            or "Document"
+                        )
+                        matched_evidence["document_title"] = doc_title
+                        if found_chunk and found_chunk.document_id != found_doc.id:
+                            errors.append(
+                                f"document_mismatch: Chunk '{target_chunk}' belongs to document "
+                                f"'{found_chunk.document_id}', not '{target_doc}'."
+                            )
+                except (ValueError, TypeError):
+                    errors.append(f"invalid_document_id_format: '{target_doc}' is not a valid UUID.")
+
+            # If only source_reference or excerpt provided without IDs
+            if not target_chunk and not target_doc:
+                if source_ref or payload.get("excerpt") or payload.get("content"):
+                    # Check if source_reference references any document title or company name
+                    from sqlalchemy import or_, select
+                    ref_str = str(source_ref or payload.get("document_title") or "").strip()
+                    if ref_str:
+                        stmt = select(Document).where(
+                            or_(
+                                Document.company_name.ilike(f"%{ref_str}%"),
+                                Document.document_title.ilike(f"%{ref_str}%"),
+                                Document.original_filename.ilike(f"%{ref_str}%"),
+                            )
+                        ).limit(1)
+                        matched_doc = session.execute(stmt).scalars().first()
+                        if matched_doc:
+                            matched_evidence["document_id"] = str(matched_doc.id)
+                            matched_evidence["document_title"] = (
+                                matched_doc.document_title or matched_doc.company_name or matched_doc.original_filename
+                            )
+                        else:
+                            errors.append(f"unresolved_source_reference: Could not match reference '{ref_str}' to any stored document.")
+                else:
+                    errors.append("missing_source_reference: Citation must specify a valid chunk_id, document_id, or source_reference.")
+
+        is_valid = len(errors) == 0
+        message = (
+            "Citation verified successfully against stored evidence."
+            if is_valid
+            else "Citation validation failed."
+        )
+
+        return {
+            "valid": is_valid,
+            "errors": errors,
+            "message": message,
+            "evidence": matched_evidence if is_valid else None,
+        }
     except Exception as exc:
-        return {"valid": False, "errors": [str(exc)]}
+        return {"valid": False, "errors": [str(exc)], "message": f"Server error during validation: {str(exc)}"}
+
 
 
 
@@ -1030,12 +1493,35 @@ def _build_export_rows(
         if metric_name is not None:
             rows_db = [row for row in rows_db if row.metric_name == metric_name]
         rows = [_metric_to_read(row).model_dump() for row in rows_db]
+    
     elif data_type == "calculations":
         calculation_type = req.calculation_type
+        document_id = req.document_id
+
         with session_factory() as session:
             repo = FinancialCalculationRepository(session)
-            rows_db = repo.list_by_workspace(workspace_id, calculation_type=calculation_type, limit=limit, offset=offset)
-        rows = [_calc_to_read(row).model_dump() for row in rows_db]
+
+            if document_id is not None:
+                rows_db = repo.list_by_document(
+                    workspace_id,
+                    document_id,
+                    calculation_type=calculation_type,
+                    limit=limit,
+                    offset=offset,
+                )
+            else:
+                rows_db = repo.list_by_workspace(
+                    workspace_id,
+                    calculation_type=calculation_type,
+                    limit=limit,
+                    offset=offset,
+                )
+
+        rows = [
+            _calc_to_read(row).model_dump()
+            for row in rows_db
+        ]
+
     elif data_type == "red_flags":
         severity = req.severity
         status = req.status
@@ -1043,7 +1529,14 @@ def _build_export_rows(
         with session_factory() as session:
             repo = RedFlagFindingRepository(session)
             if document_id is not None:
-                rows_db = repo.list_by_document(document_id, severity=severity, status=status, limit=limit, offset=offset)
+                rows_db = repo.list_by_document(
+                           document_id,
+                           workspace_id=workspace_id,
+                           severity=severity,
+                           status=status,
+                           limit=limit,
+                           offset=offset,
+)
             else:
                 rows_db = repo.list_by_workspace(workspace_id, severity=severity, status=status, limit=limit, offset=offset)
         rows = [_finding_to_read(row).model_dump() for row in rows_db]

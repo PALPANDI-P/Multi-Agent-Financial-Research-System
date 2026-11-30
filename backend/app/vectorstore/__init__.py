@@ -19,11 +19,13 @@ The public API is small on purpose:
 from app.vectorstore.base import SearchHit, VectorRecord, VectorStore
 from app.vectorstore.in_memory_store import InMemoryVectorStore
 from app.vectorstore.pgvector_store import PgVectorStore
+from app.vectorstore.sqlite_vector_store import SqliteVectorStore
 
 __all__ = [
     "InMemoryVectorStore",
     "PgVectorStore",
     "SearchHit",
+    "SqliteVectorStore",
     "VectorRecord",
     "VectorStore",
 ]
