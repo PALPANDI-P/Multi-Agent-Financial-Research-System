@@ -1,6 +1,4 @@
-
 """The Report Agent: professional financial report generation with PDF output."""
-
 from __future__ import annotations
 
 import contextlib
@@ -67,7 +65,10 @@ def _as_mapping(value: Any) -> dict[str, Any]:
             pass
     if hasattr(value, "__dict__"):
         try:
-            return {k: v for k, v in vars(value).items() if not k.startswith("_")}
+            return {
+                k: v for k, v in vars(value).items()
+                if not k.startswith("_")
+            }
         except Exception:
             pass
     return {"value": value}
@@ -95,8 +96,13 @@ def _to_list(value: Any) -> list[Any]:
     if isinstance(value, (list, tuple, set)):
         return list(value)
     if isinstance(value, Mapping):
-        if any(k in value for k in ("title", "question", "metric_name", "calculation_name",
-                                    "flag_type", "comparison_name", "section")):
+        if any(
+            k in value
+            for k in (
+                "title", "question", "metric_name", "calculation_name",
+                "flag_type", "comparison_name", "section",
+            )
+        ):
             return [value]
         out = []
         for v in value.values():
@@ -120,6 +126,8 @@ def _to_list(value: Any) -> list[Any]:
 
 def _norm(value: Any) -> str:
     return str(value or "").strip()
+
+
 def _citations_of(obj: Any) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     if obj is None:
@@ -129,27 +137,42 @@ def _citations_of(obj: Any) -> list[dict[str, Any]]:
             out.extend(_citations_of(item))
         return out
     if isinstance(obj, Mapping):
-        for key in ("citations", "source_citations", "sources", "references", "evidence"):
+        for key in (
+            "citations", "source_citations", "sources",
+            "references", "evidence",
+        ):
             if key in obj and obj[key] is not None:
                 out.extend(_citations_of(obj[key]))
-        if any(k in obj for k in ("chunk_id", "document_id", "page", "page_number", "score")):
+        if any(
+            k in obj
+            for k in ("chunk_id", "document_id", "page", "page_number", "score")
+        ):
             out.append(dict(obj))
         return out
     data = _as_mapping(obj)
-    for key in ("citations", "source_citations", "sources", "references", "evidence",
-                "source_evidence", "evidence_chunks"):
+    for key in (
+        "citations", "source_citations", "sources", "references",
+        "evidence", "source_evidence", "evidence_chunks",
+    ):
         if key in data and data[key] is not None:
             out.extend(_citations_of(data[key]))
-    for key in ("citations", "source_citations", "sources", "references", "evidence"):
+    for key in (
+        "citations", "source_citations", "sources", "references", "evidence",
+    ):
         if hasattr(obj, key):
             val = getattr(obj, key)
             if val is not None:
                 out.extend(_citations_of(val))
-    if any(hasattr(obj, k) for k in ("chunk_id", "document_id", "page", "page_number")):
+    if any(
+        hasattr(obj, k)
+        for k in ("chunk_id", "document_id", "page", "page_number")
+    ):
         cit = {}
-        for k in ("chunk_id", "document_id", "document_title", "company_name", "page",
-                  "page_number", "page_range", "section_heading", "chunk_type", "score",
-                  "content", "text", "excerpt"):
+        for k in (
+            "chunk_id", "document_id", "document_title", "company_name",
+            "page", "page_number", "page_range", "section_heading",
+            "chunk_type", "score", "content", "text", "excerpt",
+        ):
             v = _get(obj, k, default=None)
             if v is not None:
                 cit[k] = v
@@ -158,7 +181,9 @@ def _citations_of(obj: Any) -> list[dict[str, Any]]:
     return out
 
 
-def _dedup_citations(citations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _dedup_citations(
+    citations: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
     seen = set()
     out = []
     for c in citations:
@@ -239,6 +264,8 @@ def _normalize_research(value: Any) -> list[Any]:
                 pass
         normalized.append(item)
     return normalized
+
+
 @dataclass
 class ReportEvidence:
     claim: str | None = None
@@ -303,11 +330,20 @@ class TraceabilityEntry:
         if not self.citations:
             self.citations = list(self.source_citations)
         if not self.source_ids:
-            self.source_ids = [c.get("chunk_id") or c.get("id") for c in self.citations if isinstance(c, Mapping)]
+            self.source_ids = [
+                c.get("chunk_id") or c.get("id")
+                for c in self.citations
+                if isinstance(c, Mapping)
+            ]
         if not self.chunk_ids:
             self.chunk_ids = list(self.source_ids)
         if not self.document_ids:
-            self.document_ids = [c.get("document_id") for c in self.citations if isinstance(c, Mapping) and c.get("document_id") is not None]
+            self.document_ids = [
+                c.get("document_id")
+                for c in self.citations
+                if isinstance(c, Mapping)
+                and c.get("document_id") is not None
+            ]
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -424,11 +460,16 @@ class ReportSection:
             "findings": list(self.findings),
             "citations": [dict(c) for c in self.citations],
             "source_citations": [dict(c) for c in self.source_citations],
-            "evidence": [dict(c) if isinstance(c, Mapping) else c for c in self.evidence],
+            "evidence": [
+                dict(c) if isinstance(c, Mapping) else c
+                for c in self.evidence
+            ],
             "metadata": dict(self.metadata),
         }
 
     to_dict = as_dict
+
+
 @dataclass
 class ReportResult:
     id: Any = None
@@ -515,6 +556,7 @@ class ReportResult:
     state: str = "generated"
     workspace_id: Any = None
     document_id: Any = None
+    document_ids: list[Any] = field(default_factory=list)
     generated_at: Any = None
     created_at: Any = None
     updated_at: Any = None
@@ -538,10 +580,16 @@ class ReportResult:
                     if getattr(self, other) is None:
                         setattr(self, other, val)
                 break
-        for name in ("executive_summary", "summary", "abstract", "overview", "description", "introduction"):
+        for name in (
+            "executive_summary", "summary", "abstract",
+            "overview", "description", "introduction",
+        ):
             val = getattr(self, name)
             if val is not None:
-                for other in ("executive_summary", "summary", "abstract", "overview", "description"):
+                for other in (
+                    "executive_summary", "summary", "abstract",
+                    "overview", "description",
+                ):
                     if getattr(self, other) is None:
                         setattr(self, other, val)
                 break
@@ -580,10 +628,16 @@ class ReportResult:
                     if not getattr(self, other):
                         setattr(self, other, list(val))
                 break
-        for name in ("research", "research_answers", "research_findings", "questions", "answers"):
+        for name in (
+            "research", "research_answers", "research_findings",
+            "questions", "answers",
+        ):
             val = getattr(self, name)
             if val:
-                for other in ("research", "research_answers", "research_findings", "questions", "answers"):
+                for other in (
+                    "research", "research_answers", "research_findings",
+                    "questions", "answers",
+                ):
                     if not getattr(self, other):
                         setattr(self, other, list(val))
                 break
@@ -595,15 +649,24 @@ class ReportResult:
                         setattr(self, other, list(val))
                 break
         if not self.claim_evidence:
-            self.claim_evidence = [e.as_dict() if hasattr(e, "as_dict") else e for e in self.traceability]
+            self.claim_evidence = [
+                e.as_dict() if hasattr(e, "as_dict") else e
+                for e in self.traceability
+            ]
         if not self.traceability:
             self.traceability = []
             for item in self.claim_evidence:
                 if isinstance(item, Mapping):
-                    self.traceability.append(TraceabilityEntry(
-                        claim=item.get("claim") or item.get("statement") or item.get("text"),
-                        citations=item.get("citations") or item.get("source_citations") or [],
-                    ))
+                    self.traceability.append(
+                        TraceabilityEntry(
+                            claim=item.get("claim")
+                            or item.get("statement")
+                            or item.get("text"),
+                            citations=item.get("citations")
+                            or item.get("source_citations")
+                            or [],
+                        )
+                    )
         if not self.evidence_map:
             for entry in self.traceability:
                 claim = getattr(entry, "claim", None)
@@ -611,19 +674,29 @@ class ReportResult:
                     self.evidence_map[str(claim)] = getattr(entry, "citations", [])
         if not self.trace_map:
             self.trace_map = dict(self.evidence_map)
-        for name in ("pdf", "pdf_bytes", "pdf_content", "pdf_data", "content_bytes", "bytes",
-                     "document", "file", "file_bytes"):
+        for name in (
+            "pdf", "pdf_bytes", "pdf_content", "pdf_data",
+            "content_bytes", "bytes", "document", "file", "file_bytes",
+        ):
             val = getattr(self, name)
             if val is not None:
-                for other in ("pdf", "pdf_bytes", "pdf_content", "pdf_data", "content_bytes", "bytes",
-                              "document", "file", "file_bytes"):
+                for other in (
+                    "pdf", "pdf_bytes", "pdf_content", "pdf_data",
+                    "content_bytes", "bytes", "document", "file", "file_bytes",
+                ):
                     if getattr(self, other) is None:
                         setattr(self, other, val)
                 break
-        for name in ("pdf_path", "file_path", "path", "output_path", "download_path", "storage_path"):
+        for name in (
+            "pdf_path", "file_path", "path", "output_path",
+            "download_path", "storage_path",
+        ):
             val = getattr(self, name)
             if val is not None:
-                for other in ("pdf_path", "file_path", "path", "output_path", "download_path", "storage_path"):
+                for other in (
+                    "pdf_path", "file_path", "path", "output_path",
+                    "download_path", "storage_path",
+                ):
                     if getattr(self, other) is None:
                         setattr(self, other, val)
                 break
@@ -679,9 +752,15 @@ class ReportResult:
             for f in self.risk_findings:
                 sev = _get(f, "severity", default="medium")
                 counts[str(sev)] = counts.get(str(sev), 0) + 1
-            self.risk_summary = {"total": len(self.risk_findings), "by_severity": counts}
+            self.risk_summary = {
+                "total": len(self.risk_findings),
+                "by_severity": counts,
+            }
         if not self.metadata:
-            self.metadata = {"sections": len(self.sections), "citations": len(self.citations)}
+            self.metadata = {
+                "sections": len(self.sections),
+                "citations": len(self.citations),
+            }
         if self.filename is None:
             safe = (self.title or "report").replace(" ", "_")
             self.filename = f"{safe}.pdf"
@@ -726,6 +805,7 @@ class ReportResult:
             "status": self.status,
             "workspace_id": self.workspace_id,
             "document_id": self.document_id,
+            "document_ids": list(self.document_ids),
             "generated_at": self.generated_at,
             "metadata": dict(self.metadata),
             "warnings": list(self.warnings),
@@ -733,6 +813,8 @@ class ReportResult:
         }
 
     to_dict = as_dict
+
+
 Report = ReportResult
 ReportAnalysis = ReportResult
 ReportContent = ReportResult
@@ -766,16 +848,28 @@ class ReportAgent:
     ) -> None:
         self.session_factory = session_factory or kwargs.get("session_factory")
         self.storage = storage or kwargs.get("storage")
-        self.storage_backend = storage_backend or kwargs.get("storage_backend") or self.storage
+        self.storage_backend = (
+            storage_backend or kwargs.get("storage_backend") or self.storage
+        )
         self.storage_service = storage_service or kwargs.get("storage_service")
         self.repository = repository or report_repository or kwargs.get("repository")
         self.report_repository = self.repository
         self.metrics_repository = metrics_repository or kwargs.get("metrics_repository")
-        self.calculation_repository = calculation_repository or kwargs.get("calculation_repository")
-        self.red_flag_repository = red_flag_repository or kwargs.get("red_flag_repository") or finding_repository
+        self.calculation_repository = (
+            calculation_repository or kwargs.get("calculation_repository")
+        )
+        self.red_flag_repository = (
+            red_flag_repository
+            or kwargs.get("red_flag_repository")
+            or finding_repository
+        )
         self.finding_repository = self.red_flag_repository
-        self.comparison_repository = comparison_repository or kwargs.get("comparison_repository")
-        self.research_repository = research_repository or kwargs.get("research_repository")
+        self.comparison_repository = comparison_repository or kwargs.get(
+            "comparison_repository"
+        )
+        self.research_repository = research_repository or kwargs.get(
+            "research_repository"
+        )
         self.settings = settings or kwargs.get("settings")
         self.title = title or kwargs.get("title") or kwargs.get("report_title")
         self.report_title = report_title or self.title
@@ -783,6 +877,7 @@ class ReportAgent:
         for key, value in kwargs.items():
             if not hasattr(self, key):
                 setattr(self, key, value)
+
     def _generate(self, *args: Any, **kwargs: Any) -> ReportResult:
         metrics = kwargs.pop("metrics", None)
         if metrics is None:
@@ -860,22 +955,38 @@ class ReportAgent:
         if text is None:
             text = kwargs.pop("document_text", None)
 
-        title = kwargs.pop("title", None) or kwargs.pop("report_title", None) or self.title or self.report_title
+        title = (
+            kwargs.pop("title", None)
+            or kwargs.pop("report_title", None)
+            or self.title
+            or self.report_title
+        )
         workspace_id = kwargs.pop("workspace_id", None)
         document_id = kwargs.pop("document_id", None)
+        document_ids = kwargs.pop("document_ids", None)
         source = kwargs.pop("source", None)
         context = kwargs.pop("context", None) or {}
+
+        if document_ids is not None:
+            if isinstance(document_ids, (str, bytes)):
+                document_ids = [document_ids]
+            else:
+                document_ids = list(document_ids)
+            document_ids = list(dict.fromkeys(document_ids))
 
         if args:
             if len(args) == 1:
                 first = args[0]
                 if isinstance(first, (list, tuple, set, Mapping)):
                     if self._looks_like_calculation(first):
-                        calculations = first if calculations is None else calculations
+                        calculations = (
+                            first if calculations is None else calculations
+                        )
                     else:
                         metrics = first if metrics is None else metrics
                 else:
-                    kwargs.setdefault("source", first)
+                    # Correctly assign the positional source to the local variable.
+                    source = first
             elif len(args) >= 2:
                 if metrics is None:
                     metrics = args[0]
@@ -884,37 +995,52 @@ class ReportAgent:
             if len(args) >= 3 and risk_findings is None:
                 risk_findings = args[2]
 
-        if (metrics is None and calculations is None and risk_findings is None and research is None
-                and source is not None and self.session_factory is not None):
-            lm, lc, lr, lcomp, lres, lchk = self._load_from_source(source, workspace_id, document_id, title=title)
+        if (
+            metrics is None
+            and calculations is None
+            and risk_findings is None
+            and research is None
+            and source is not None
+            and self.session_factory is not None
+        ):
+            lm, lc = self._load_from_source(source, workspace_id, document_id)
             if metrics is None:
                 metrics = lm
             if calculations is None:
                 calculations = lc
-            if risk_findings is None:
-                risk_findings = lr
-            if comparisons is None:
-                comparisons = lcomp
-            if research is None:
-                research = lres
-            if chunks is None or len(chunks) == 0:
-                chunks = lchk
-        if (metrics is None and calculations is None and risk_findings is None and research is None
-                and (workspace_id is not None or document_id is not None)
-                and self.session_factory is not None):
-            lm, lc, lr, lcomp, lres, lchk = self._load_from_db(workspace_id, document_id, title=title)
+
+        if (
+            metrics is None
+            and calculations is None
+            and risk_findings is None
+            and research is None
+            and (
+                workspace_id is not None
+                or document_id is not None
+                or document_ids
+            )
+            and self.session_factory is not None
+        ):
+            lm, lc = self._load_from_db(
+                workspace_id, document_id, document_ids
+            )
             if metrics is None:
                 metrics = lm
             if calculations is None:
                 calculations = lc
-            if risk_findings is None:
-                risk_findings = lr
-            if comparisons is None:
-                comparisons = lcomp
-            if research is None:
-                research = lres
-            if chunks is None or len(chunks) == 0:
-                chunks = lchk
+
+        if (
+            risk_findings is None
+            and (
+                workspace_id is not None
+                or document_id is not None
+                or document_ids
+            )
+            and self.session_factory is not None
+        ):
+            risk_findings = self._load_red_flags_from_db(
+                workspace_id, document_id, document_ids
+            )
 
         metrics = _normalize_metrics(metrics)
         calculations = _normalize_calculations(calculations)
@@ -927,7 +1053,9 @@ class ReportAgent:
         errors: list[str] = []
 
         direct_citations = []
-        for key in ("citations", "source_citations", "sources", "references", "evidence"):
+        for key in (
+            "citations", "source_citations", "sources", "references", "evidence",
+        ):
             if key in kwargs and kwargs[key] is not None:
                 direct_citations.extend(_citations_of(kwargs.pop(key)))
 
@@ -957,14 +1085,20 @@ class ReportAgent:
                     break
 
         citations: list[dict[str, Any]] = []
-        for obj in (metrics + calculations + risk_findings + comparisons + research + chunks):
+        for obj in (
+            metrics + calculations + risk_findings
+            + comparisons + research + chunks
+        ):
             citations.extend(_citations_of(obj))
         citations.extend(direct_citations)
+
         for ch in chunks:
             cit = {}
-            for k in ("chunk_id", "id", "document_id", "document_title", "company_name",
-                      "page", "page_number", "page_range", "section_heading", "chunk_type",
-                      "score", "content", "text"):
+            for k in (
+                "chunk_id", "id", "document_id", "document_title",
+                "company_name", "page", "page_number", "page_range",
+                "section_heading", "chunk_type", "score", "content", "text",
+            ):
                 v = _get(ch, k, default=None)
                 if v is not None:
                     cit[k] = v
@@ -972,18 +1106,27 @@ class ReportAgent:
                 cit["content"] = cit["text"]
             if cit:
                 citations.append(cit)
+
         citations = _dedup_citations(citations)
 
         traceability: list[TraceabilityEntry] = []
         claim_evidence: list[dict[str, Any]] = []
         evidence_map: dict[str, Any] = {}
 
-        def _add_trace(claim: str | None, cits: list[dict[str, Any]], extra: dict[str, Any] | None = None):
+        def _add_trace(
+            claim: str | None,
+            cits: list[dict[str, Any]],
+            extra: dict[str, Any] | None = None,
+        ):
             claim = _norm(claim)
             if not claim:
                 return
             cits = _dedup_citations(list(cits or []))
-            entry = TraceabilityEntry(claim=claim, citations=cits, evidence=cits)
+            entry = TraceabilityEntry(
+                claim=claim,
+                citations=cits,
+                evidence=cits,
+            )
             if extra:
                 entry.metadata.update(extra)
             traceability.append(entry)
@@ -991,38 +1134,61 @@ class ReportAgent:
             evidence_map[claim] = cits
 
         for m in metrics:
-            name = _get(m, "metric_name", "name", "metric", "label", default="metric")
+            name = _get(
+                m, "metric_name", "name", "metric", "label",
+                default="metric",
+            )
             value = _get(m, "value", "metric_value", "amount", default=None)
-            period = _get(m, "reporting_period", "period", "fiscal_period", default=None)
+            period = _get(
+                m, "reporting_period", "period", "fiscal_period",
+                default=None,
+            )
             claim = f"{name}: {value}" if value is not None else str(name)
             if period is not None:
                 claim = f"{claim} ({period})"
             _add_trace(claim, _citations_of(m), {"type": "metric"})
 
         for c in calculations:
-            name = _get(c, "calculation_name", "name", "ratio_name", "metric_name", default="calculation")
+            name = _get(
+                c, "calculation_name", "name", "ratio_name", "metric_name",
+                default="calculation",
+            )
             value = _get(c, "result_value", "value", "result", "amount", default=None)
-            period = _get(c, "reporting_period", "period", "fiscal_period", default=None)
+            period = _get(
+                c, "reporting_period", "period", "fiscal_period",
+                default=None,
+            )
             claim = f"{name}: {value}" if value is not None else str(name)
             if period is not None:
                 claim = f"{claim} ({period})"
             _add_trace(claim, _citations_of(c), {"type": "calculation"})
 
         for r in risk_findings:
-            claim = _get(r, "fact", "factual_observation", "observation", "title", "description",
-                         default="risk finding")
-            interp = _get(r, "interpretation", "analysis", "assessment", "rationale", default=None)
+            claim = _get(
+                r, "fact", "factual_observation", "observation",
+                "title", "description", default="risk finding",
+            )
+            interp = _get(
+                r, "interpretation", "analysis", "assessment",
+                "rationale", default=None,
+            )
             if interp:
                 claim = f"{claim} — {interp}"
             _add_trace(str(claim), _citations_of(r), {"type": "risk"})
 
         for comp in comparisons:
-            claim = _get(comp, "comparison", "summary", "title", "name", "finding", default="comparison")
+            claim = _get(
+                comp, "comparison", "summary", "title", "name", "finding",
+                default="comparison",
+            )
             _add_trace(str(claim), _citations_of(comp), {"type": "comparison"})
 
         for res in research:
             q = _get(res, "question", "query", "sub_question", default=None)
-            a = _get(res, "answer", "response", "result", "final_answer", "summary", "text", default=None)
+            a = _get(
+                res, "answer", "response", "result", "final_answer",
+                "summary", "text", default=None,
+            )
             claim = a if a is not None else (q or "research answer")
             if q and a:
                 claim = f"Q: {q} A: {a}"
@@ -1034,218 +1200,285 @@ class ReportAgent:
         def _section(title_, content_, **kw):
             nonlocal order
             order += 1
-            sec = ReportSection(title=title_, heading=title_, content=content_, body=content_, order=order, **kw)
+            sec = ReportSection(
+                title=title_,
+                heading=title_,
+                content=content_,
+                body=content_,
+                order=order,
+                **kw,
+            )
             sections.append(sec)
             return sec
 
-        report_title = title or self.title or self.report_title or "Financial Research Report"
+        report_title = (
+            title or self.title or self.report_title
+            or "Financial Research Report"
+        )
         _section(report_title, None, type="title", level=0)
 
-        # 1. Executive Summary
         exec_summary_parts = []
         if text:
             exec_summary_parts.append(str(text))
-        else:
-            exec_summary_parts.append(
-                f"Comprehensive financial research and performance analysis report for {report_title}. "
-                "This report synthesizes audited filings, key financial statements, quantitative metrics, "
-                "risk factors, and strategic indicators extracted through multi-agent analysis."
-            )
         if metrics:
             exec_summary_parts.append(
-                f"The analysis evaluated {len(metrics)} extracted financial indicators across core balance sheet, "
-                "income statement, and cash flow items."
-            )
-        if calculations:
-            exec_summary_parts.append(
-                f"{len(calculations)} financial ratios and performance benchmarks were computed to evaluate profitability, "
-                "operational efficiency, and capital leverage."
+                f"This report integrates {len(metrics)} financial metrics."
             )
         if risk_findings:
-            high_risks = [r for r in risk_findings if _get(r, "severity") in ("high", "critical")]
             exec_summary_parts.append(
-                f"A total of {len(risk_findings)} risk factors and red flags were identified"
-                + (f", including {len(high_risks)} high-severity alerts requiring immediate monitoring." if high_risks else ".")
+                f"{len(risk_findings)} risk findings were identified."
             )
-        if comparisons:
-            exec_summary_parts.append(f"Comparative peer analysis incorporates {len(comparisons)} relative performance metrics.")
+        if research:
+            exec_summary_parts.append(
+                f"{len(research)} research answers are included."
+            )
 
-        exec_summary = " ".join(exec_summary_parts) if exec_summary_parts else "Financial research report."
-        _section("Executive Summary", exec_summary, type="executive_summary")
+        exec_summary = (
+            " ".join(exec_summary_parts)
+            if exec_summary_parts
+            else "Financial research report."
+        )
+        _section(
+            "Executive Summary",
+            exec_summary,
+            type="executive_summary",
+        )
 
-        # 2. Company Overview
-        overview_lines = [
-            f"**Subject Entity / Filing**: {report_title}",
-            "**Analysis Scope**: Comprehensive multi-agent corporate financial appraisal.",
-        ]
-        if chunks:
-            # Use chunks to provide context from the filing
-            first_chunk_text = _get(chunks[0], "content", "text", default="")
-            if first_chunk_text:
-                overview_lines.append("")
-                overview_lines.append(f"**Document Context**: {first_chunk_text[:350]}...")
-        _section("Company Overview", "\n\n".join(overview_lines), type="overview")
-
-        # 3. Key Financial Metrics
+        # Key Financials
         if metrics:
-            lines = [
-                "The following table summarizes the core financial metrics extracted from audited financial statements:",
-                "",
-                "| Metric | Value | Reporting Period | Currency | Source Reference |",
-                "| :--- | :--- | :--- | :--- | :--- |",
-            ]
-            tbl_rows = []
+            lines = []
             for m in metrics:
-                name = _get(m, "metric_name", "name", "metric", "label", default="Metric")
-                val = _get(m, "value", "metric_value", "amount", default="—")
-                period = _get(m, "reporting_period", "period", "fiscal_period", default="—")
-                curr = _get(m, "currency", default="USD") or "USD"
-                ref = _get(m, "source_reference", "reference", default="Filing")
-                lines.append(f"| {name} | {val} | {period} | {curr} | {ref} |")
-                tbl_rows.append([name, val, period, curr])
-            _section("Key Financial Metrics", "\n".join(lines), type="metrics", metrics=list(metrics), table=tbl_rows)
+                name = _get(
+                    m, "metric_name", "name", "metric", "label",
+                    default="metric",
+                )
+                value = _get(m, "value", "metric_value", "amount", default=None)
+                period = _get(
+                    m, "reporting_period", "period", "fiscal_period",
+                    default=None,
+                )
+                currency = _get(m, "currency", default=None)
+                line = f"- {name}: {value}"
+                if currency:
+                    line += f" {currency}"
+                if period:
+                    line += f" ({period})"
+                lines.append(line)
+            financial_content = "\n".join(lines)
         else:
-            _section("Key Financial Metrics", "No financial metrics have been extracted for this reporting entity yet.", type="metrics")
+            financial_content = (
+                "Financial metrics are unavailable because no verified "
+                "data was supplied."
+            )
 
-        # 4. Revenue and Profitability Analysis
-        rev_metrics = [m for m in metrics if any(w in str(_get(m, "metric_name", "")).lower() for w in ("revenue", "income", "margin", "profit", "ebitda"))]
-        if rev_metrics:
-            rev_lines = [
-                "Detailed breakdown of top-line revenue, operating income, and bottom-line profitability:",
-                "",
-            ]
-            for m in rev_metrics:
-                m_name = _get(m, "metric_name", "name", default="Metric")
-                m_val = _get(m, "value", default="—")
-                m_per = _get(m, "reporting_period", "period", default="—")
-                m_curr = _get(m, "currency", default="USD") or "USD"
-                rev_lines.append(f"- **{m_name}**: {m_val} {m_curr} ({m_per})")
-            _section("Revenue and Profitability Analysis", "\n".join(rev_lines), type="profitability")
-        else:
-            _section("Revenue and Profitability Analysis", "Revenue and profitability metrics are pending detailed filing extraction.", type="profitability")
+        _section(
+            "Key Financials",
+            financial_content,
+            type="metrics",
+            metrics=list(metrics),
+            table=[
+                [
+                    _get(m, "metric_name", "name", default=""),
+                    _get(m, "value", "metric_value", default=""),
+                    _get(m, "reporting_period", "period", default=""),
+                ]
+                for m in metrics
+            ],
+        )
 
-        # 5. Financial Ratios & Calculations
+        # Calculations and Ratios
         if calculations:
-            lines = [
-                "Computed financial ratios assessing profitability margins, solvency, and operational efficiency:",
-                "",
-                "| Ratio / Indicator | Calculated Value | Formula | Reporting Period |",
-                "| :--- | :--- | :--- | :--- |",
-            ]
+            lines = []
             for c in calculations:
-                name = _get(c, "calculation_name", "name", "ratio_name", default="Calculation")
-                val = _get(c, "result_value", "value", "result", default="—")
-                formula = _get(c, "formula", default="Standard Financial Formula") or "Standard Financial Formula"
-                period = _get(c, "reporting_period", "period", default="—")
-                lines.append(f"| {name} | {val} | {formula} | {period} |")
-            _section("Financial Ratios & Calculations", "\n".join(lines), type="calculations", calculations=list(calculations))
-        else:
-            _section("Financial Ratios & Calculations", "Financial ratios will be computed upon completion of financial extraction.", type="calculations")
+                name = _get(
+                    c, "calculation_name", "name", "ratio_name",
+                    default="calculation",
+                )
+                value = _get(c, "result_value", "value", "result", default=None)
+                formula = _get(c, "formula", default=None)
+                period = _get(c, "reporting_period", "period", default=None)
+                line = f"- {name}: {value}"
+                if formula:
+                    line += f" (formula: {formula})"
+                if period:
+                    line += f" ({period})"
+                lines.append(line)
+            _section(
+                "Calculations & Ratios",
+                "\n".join(lines),
+                type="calculations",
+                calculations=list(calculations),
+            )
 
-        # 6. Financial Trends & Analysis
-        trend_lines = [
-            "Multi-period financial trend evaluation highlights operational cadence, margin dynamics, and capital allocation:",
-            "",
-            "- **Capital Structure & Liquidity**: Analysis indicates monitored asset-liability management against debt maturities.",
-            "- **Earnings Quality**: Assessment of operating cash flows relative to net income across available filings.",
-            "- **Cost Drivers**: Operational expenses and cost of goods sold tracked against revenue expansion.",
-        ]
-        _section("Financial Trends & Analysis", "\n".join(trend_lines), type="trends")
-
-        # 7. Red Flags and Risk Analysis
+        # Red Flags
         if risk_findings:
-            lines = [
-                "Automated risk detection identified the following red flags and governance considerations:",
-                "",
-            ]
+            lines = []
             for r in risk_findings:
-                sev = (_get(r, "severity", default="medium") or "medium").upper()
-                title_ = _get(r, "title", "flag_type", default="Risk Finding")
-                fact = _get(r, "fact", "factual_observation", "observation", default=None)
-                interp = _get(r, "interpretation", "analysis", "assessment", default=None)
-                line = f"- **[{sev}] {title_}**"
+                sev = _get(r, "severity", default="medium")
+                title_ = _get(r, "title", "flag_type", default="risk")
+                fact = _get(
+                    r, "fact", "factual_observation", "observation",
+                    default=None,
+                )
+                interp = _get(
+                    r, "interpretation", "analysis", "assessment",
+                    default=None,
+                )
+                line = f"- [{sev}] {title_}"
                 if fact:
                     line += f": {fact}"
                 if interp:
-                    line += f" \n  *Analysis*: {interp}"
+                    line += f" — {interp}"
                 lines.append(line)
-            _section("Red Flags and Risk Analysis", "\n".join(lines), type="risk", findings=list(risk_findings))
+            risk_content = "\n".join(lines)
         else:
-            _section("Red Flags and Risk Analysis", "No high-severity red flags or material reporting anomalies were flagged.", type="risk")
+            risk_content = (
+                "Red-flag findings are unavailable because no findings "
+                "were supplied."
+            )
 
-        # 8. Company Comparison
+        _section(
+            "Red Flags",
+            risk_content,
+            type="risk",
+            findings=list(risk_findings),
+        )
+
+        # Company Comparison
         if comparisons:
-            lines = [
-                "Peer benchmarking and relative comparative analysis:",
-                "",
-            ]
+            lines = []
             for comp in comparisons:
-                label = _get(comp, "comparison", "title", "name", "metric_name", default="Comparison")
-                val = _get(comp, "value", "result", "difference", "change", default=None)
-                summary = _get(comp, "summary", "analysis", "observation", default=None)
-                line = f"- **{label}**"
+                label = _get(
+                    comp,
+                    "comparison",
+                    "title",
+                    "name",
+                    "metric_name",
+                    default="comparison",
+                )
+                val = _get(
+                    comp, "value", "result", "difference", "change",
+                    default=None,
+                )
+                line = f"- {label}"
                 if val is not None:
-                    line += f": `{val}`"
-                if summary:
-                    line += f" — {summary}"
+                    line += f": {val}"
                 lines.append(line)
-            _section("Company Comparison", "\n".join(lines), type="comparison", items=list(comparisons))
+            comparison_content = "\n".join(lines)
+        else:
+            comparison_content = "Company comparison data is unavailable."
 
-        # 9. Research Findings & Strategic Outlook
-        findings_lines = []
+        _section(
+            "Company Comparison",
+            comparison_content,
+            type="comparison",
+            items=list(comparisons),
+        )
+
+        # Outlook: use supplied forecast information only.
+        outlook_data = (
+            kwargs.pop("outlook", None)
+            or kwargs.pop("forecast", None)
+            or kwargs.pop("forecast_result", None)
+        )
+
+        if outlook_data is None and isinstance(context, Mapping):
+            outlook_data = (
+                context.get("outlook")
+                or context.get("forecast")
+                or context.get("forecast_result")
+            )
+
+        if isinstance(outlook_data, str):
+            outlook_content = outlook_data.strip()
+        elif outlook_data:
+            outlook_lines = []
+            for item in _to_list(outlook_data):
+                statement = _get(
+                    item,
+                    "outlook",
+                    "forecast_summary",
+                    "summary",
+                    "prediction",
+                    "answer",
+                    "text",
+                    "content",
+                    default=None,
+                )
+                if statement:
+                    outlook_lines.append(str(statement))
+            outlook_content = "\n".join(outlook_lines) or (
+                "Forecast data was supplied, but no readable summary "
+                "was available."
+            )
+        else:
+            outlook_content = (
+                "Insufficient evidence is available to generate a reliable "
+                "financial outlook."
+            )
+
+        _section("Outlook", outlook_content, type="outlook")
+
         if research:
+            lines = []
             for res in research:
                 q = _get(res, "question", "query", "sub_question", default=None)
-                a = _get(res, "answer", "response", "result", "final_answer", "summary", "text", default=None)
+                a = _get(
+                    res,
+                    "answer",
+                    "response",
+                    "result",
+                    "final_answer",
+                    "summary",
+                    "text",
+                    default=None,
+                )
                 if q:
-                    findings_lines.append(f"**Research Query**: {q}")
+                    lines.append(f"Q: {q}")
                 if a:
-                    findings_lines.append(f"**Analysis**: {a}")
-                findings_lines.append("")
-        if not findings_lines:
-            findings_lines = [
-                "Strategic findings indicate sustained operational focus amidst evolving macroeconomic headwinds.",
-                "Management commentary highlights ongoing technology initiatives, discipline in operating expenditures, and focused market expansion.",
-            ]
-        _section("Research Findings", "\n\n".join(findings_lines).strip(), type="research", items=list(research))
+                    lines.append(f"A: {a}")
+                lines.append("")
+            _section(
+                "Research Findings",
+                "\n".join(lines).strip(),
+                type="research",
+                items=list(research),
+            )
 
-        outlook_lines = [
-            "Forward-looking performance considerations and strategic positioning:",
-            "",
-            "- **Market Position**: Competitive posture remains anchored by enterprise customer retention and technological capabilities.",
-            "- **Capital Deployment**: Continued investment in research and development balanced with shareholder return priorities.",
-            "- **Monitoring Focus**: Ongoing scrutiny of margin sensitivity to inflationary pressures and currency fluctuations.",
-        ]
-        _section("Strategic Outlook", "\n".join(outlook_lines), type="outlook")
-
-        # 10. Citations and Source References
         if citations:
             lines = [
-                "All factual statements and quantitative values are traceable to primary filing evidence:",
-                "",
+                f"- {c.get('document_title') or c.get('document_id') or 'source'}: "
+                f"page {c.get('page') or c.get('page_number') or c.get('page_range') or 'n/a'}"
+                for c in citations
             ]
-            for idx, c in enumerate(citations[:30], 1):
-                doc = c.get("document_title") or c.get("document_id") or "Financial Filing"
-                page = c.get("page") or c.get("page_number") or c.get("page_range") or "n/a"
-                sec_head = c.get("section_heading") or c.get("section") or ""
-                head_str = f" ({sec_head})" if sec_head else ""
-                lines.append(f"[{idx}] **{doc}** — Page {page}{head_str}")
-                snippet = c.get("content") or c.get("excerpt") or c.get("text")
-                if snippet:
-                    clean_snip = snippet.strip()[:150].replace("\n", " ")
-                    lines.append(f"    *Evidence*: \"{clean_snip}...\"")
-            _section("Citations & Source References", "\n".join(lines), type="evidence", citations=list(citations))
-        else:
-            _section("Citations & Source References", "Primary source references are cataloged in the workspace evidence repository.", type="evidence")
+            _section(
+                "Evidence & Source Citations",
+                "\n".join(lines),
+                type="evidence",
+                citations=list(citations),
+            )
 
         if traceability:
             lines = []
             for entry in traceability:
                 claim = getattr(entry, "claim", None)
                 cits = getattr(entry, "citations", [])
-                src = ", ".join(str(c.get("chunk_id") or c.get("id") or c.get("document_id")) for c in cits if isinstance(c, Mapping)) or "no source"
+                src = ", ".join(
+                    str(
+                        c.get("chunk_id")
+                        or c.get("id")
+                        or c.get("document_id")
+                    )
+                    for c in cits
+                    if isinstance(c, Mapping)
+                ) or "no source"
                 lines.append(f"- {claim} => {src}")
-            _section("Traceability", "\n".join(lines), type="traceability", items=list(traceability))
+            _section(
+                "Traceability",
+                "\n".join(lines),
+                type="traceability",
+                items=list(traceability),
+            )
 
         md_lines = []
         md_lines.append(f"# {report_title}")
@@ -1261,6 +1494,7 @@ class ReportAgent:
             if sec.content:
                 md_lines.append(sec.content)
             md_lines.append("")
+
         markdown = "\n".join(md_lines).strip()
 
         result = ReportResult(
@@ -1309,108 +1543,283 @@ class ReportAgent:
             html=None,
             workspace_id=workspace_id,
             document_id=document_id,
+            document_ids=document_ids or [],
             warnings=warnings,
             errors=errors,
-            context={"metrics": metrics, "calculations": calculations, "risk_findings": risk_findings,
-                     "comparisons": comparisons, "research": research, "chunks": chunks, "text": text,
-                     **(context if isinstance(context, Mapping) else {})},
-            metadata={"sections": len(sections), "citations": len(citations),
-                      "traceability": len(traceability)},
+            context={
+                "metrics": metrics,
+                "calculations": calculations,
+                "risk_findings": risk_findings,
+                "comparisons": comparisons,
+                "research": research,
+                "chunks": chunks,
+                "text": text,
+                **(context if isinstance(context, Mapping) else {}),
+            },
+            metadata={
+                "sections": len(sections),
+                "citations": len(citations),
+                "traceability": len(traceability),
+            },
         )
 
         try:
             result.pdf_bytes = _generate_pdf_bytes(result)
         except Exception as exc:
             warnings.append(f"pdf_generation: {exc}")
-            result.pdf_bytes = b"%PDF-1.4\n"
+            result.pdf_bytes = None
             result.warnings = warnings
 
         result.warnings = warnings
         result.errors = errors
         return result
 
+    # FIXED: Correct indentation. This remains a ReportAgent method.
     def _looks_like_calculation(self, value: Any) -> bool:
         items = _to_list(value)
         if not items:
             return False
+
         item = items[0]
+
         if isinstance(item, Mapping):
-            return any(k in item for k in ("result_value", "calculation_name", "ratio_name", "formula"))
-        return hasattr(item, "result_value") or hasattr(item, "calculation_name") or hasattr(item, "ratio_name")
+            return any(
+                k in item
+                for k in (
+                    "result_value",
+                    "calculation_name",
+                    "ratio_name",
+                    "formula",
+                )
+            )
 
-    def _load_from_source(self, source: Any, workspace_id: Any, document_id: Any, title: str | None = None):
-        metrics, calcs, risk_findings, comparisons, research, chunks = [], [], [], [], [], []
+        return (
+            hasattr(item, "result_value")
+            or hasattr(item, "calculation_name")
+            or hasattr(item, "ratio_name")
+        )
+
+    def _load_from_source(
+        self,
+        source: Any,
+        workspace_id: Any,
+        document_id: Any,
+    ):
+        metrics, calcs = [], []
         if self.session_factory is None:
-            return metrics, calcs, risk_findings, comparisons, research, chunks
-        try:
-            with self.session_factory() as session:
-                from app.repositories.document_repository import DocumentRepository
-                from app.repositories.financial_metric_repository import FinancialMetricRepository
-                from app.repositories.financial_calculation_repository import FinancialCalculationRepository
-                from app.repositories.red_flag_repository import RedFlagFindingRepository
-                from app.repositories.chunk_repository import ChunkRepository
+            return metrics, calcs
 
-                doc_repo = DocumentRepository(session)
-                metric_repo = FinancialMetricRepository(session)
-                calc_repo = FinancialCalculationRepository(session)
-                risk_repo = RedFlagFindingRepository(session)
-                chunk_repo = ChunkRepository(session)
+        with self.session_factory() as session:
+            if self.metrics_repository is not None:
+                repo = self.metrics_repository
+                if document_id is not None and hasattr(repo, "list_by_document"):
+                    metrics = list(repo.list_by_document(document_id) or [])
+                elif workspace_id is not None and hasattr(repo, "list_by_workspace"):
+                    metrics = list(repo.list_by_workspace(workspace_id) or [])
 
-                # Get all workspace documents
-                workspace_docs = []
-                if workspace_id:
-                    try:
-                        res = doc_repo.list_by_workspace(workspace_id, limit=1000, offset=0)
-                        workspace_docs = res[0] if isinstance(res, tuple) else list(res or [])
-                    except Exception:
-                        workspace_docs = []
-                doc_map = {d.id: d for d in workspace_docs}
+            if self.calculation_repository is not None:
+                repo = self.calculation_repository
+                if workspace_id is not None and hasattr(repo, "list_by_workspace"):
+                    calcs = list(repo.list_by_workspace(workspace_id) or [])
 
-                # Check if title or document_id targets a specific document/company
-                target_doc_id = document_id
-                target_company = None
+        return metrics, calcs
 
-                if title and not target_doc_id:
-                    title_lower = title.lower().strip()
-                    for d in workspace_docs:
-                        d_name = (d.company_name or d.title or d.filename or "").lower()
-                        if title_lower in d_name or d_name in title_lower:
-                            target_doc_id = d.id
-                            target_company = d.company_name or d.title
-                            break
+    def _load_red_flags_from_db(
+        self,
+        workspace_id: Any,
+        document_id: Any,
+        document_ids: Any = None,
+    ) -> list[Any]:
+        if self.session_factory is None:
+            return []
 
-                if target_doc_id:
-                    target_doc = doc_map.get(target_doc_id) or doc_repo.get(target_doc_id)
-                    if target_doc:
-                        target_company = target_doc.company_name or target_doc.title
-                    metrics = list(metric_repo.list_by_document(target_doc_id) or [])
-                    calcs = list(calc_repo.list_by_document(target_doc_id) or [])
-                    risk_findings = list(risk_repo.list_by_document(target_doc_id) or [])
-                    chunks = list(chunk_repo.list_by_document(target_doc_id, limit=50, offset=0) or [])
-                elif workspace_id:
-                    metrics = list(metric_repo.list_by_workspace(workspace_id) or [])
-                    calcs = list(calc_repo.list_by_workspace(workspace_id) or [])
-                    risk_findings = list(risk_repo.list_by_workspace(workspace_id) or [])
-                    chunks = list(chunk_repo.list_by_workspace(workspace_id, limit=50, offset=0) or [])
+        if workspace_id is None:
+            raise ValueError("workspace_id is required to load red flags.")
 
-                # Run ComparisonAgent if there are multiple documents in the workspace
-                if workspace_id and len(workspace_docs) >= 2:
-                    try:
-                        from app.agents.comparison_agent import ComparisonAgent
-                        comp_agent = ComparisonAgent(session_factory=self.session_factory)
-                        comp_res = comp_agent.run(workspace_id=workspace_id)
-                        if hasattr(comp_res, "comparisons") and comp_res.comparisons:
-                            comparisons = list(comp_res.comparisons)
-                        elif isinstance(comp_res, dict) and "comparisons" in comp_res:
-                            comparisons = list(comp_res["comparisons"])
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-        return metrics, calcs, risk_findings, comparisons, research, chunks
+        workspace_uuid = uuid.UUID(str(workspace_id))
 
-    def _load_from_db(self, workspace_id: Any, document_id: Any, title: str | None = None):
-        return self._load_from_source(None, workspace_id, document_id, title=title)
+        selected_ids = document_ids
+        if selected_ids is None and document_id is not None:
+            selected_ids = [document_id]
+
+        if selected_ids is not None:
+            if isinstance(selected_ids, (str, bytes)):
+                selected_ids = [selected_ids]
+
+            selected_ids = list(
+                dict.fromkeys(
+                    uuid.UUID(str(value)) for value in selected_ids
+                )
+            )
+
+            if not selected_ids:
+                raise ValueError(
+                    "At least one document ID must be selected."
+                )
+
+        from app.repositories.document_repository import DocumentRepository
+        from app.repositories.red_flag_finding_repository import (
+            RedFlagFindingRepository,
+        )
+
+        with self.session_factory() as session:
+            document_repo = DocumentRepository(session)
+
+            repo = (
+                self.red_flag_repository
+                if self.red_flag_repository is not None
+                else RedFlagFindingRepository(session)
+            )
+
+            if selected_ids is None:
+                return list(
+                    repo.list_by_workspace(
+                        workspace_uuid,
+                        limit=100000,
+                        offset=0,
+                    ) or []
+                )
+
+            documents = document_repo.list_by_ids(selected_ids)
+            documents_by_id = {
+                item.id: item for item in documents
+            }
+
+            missing_ids = [
+                str(value)
+                for value in selected_ids
+                if value not in documents_by_id
+            ]
+
+            if missing_ids:
+                raise ValueError(
+                    "Selected document(s) were not found: "
+                    + ", ".join(missing_ids)
+                )
+
+            foreign_ids = [
+                str(value)
+                for value in selected_ids
+                if documents_by_id[value].workspace_id != workspace_uuid
+            ]
+
+            if foreign_ids:
+                raise ValueError(
+                    "Selected document(s) do not belong to the requested "
+                    "workspace: " + ", ".join(foreign_ids)
+                )
+
+            findings = []
+
+            for selected_id in selected_ids:
+                rows = repo.list_by_document(
+                    selected_id,
+                    limit=100000,
+                    offset=0,
+                )
+                findings.extend(rows or [])
+
+            return findings
+
+    def _load_from_db(
+        self,
+        workspace_id: Any,
+        document_id: Any,
+        document_ids: Any = None,
+    ):
+        if self.session_factory is None:
+            return [], []
+
+        if workspace_id is None:
+            raise ValueError("workspace_id is required to load report data.")
+
+        workspace_uuid = uuid.UUID(str(workspace_id))
+
+        selected_ids = document_ids
+        if selected_ids is None and document_id is not None:
+            selected_ids = [document_id]
+
+        if selected_ids is not None:
+            if isinstance(selected_ids, (str, bytes)):
+                selected_ids = [selected_ids]
+
+            selected_ids = list(
+                dict.fromkeys(uuid.UUID(str(value)) for value in selected_ids)
+            )
+
+            if not selected_ids:
+                raise ValueError("At least one document ID must be selected.")
+
+        from app.repositories.document_repository import DocumentRepository
+        from app.repositories.financial_metric_repository import FinancialMetricRepository
+        from app.repositories.financial_calculation_repository import FinancialCalculationRepository
+
+        with self.session_factory() as session:
+            document_repo = DocumentRepository(session)
+            metric_repo = FinancialMetricRepository(session)
+            calculation_repo = FinancialCalculationRepository(session)
+
+            if selected_ids is None:
+                metrics = metric_repo.list_by_workspace(
+                    workspace_uuid, limit=100000, offset=0
+                )
+                calculations = calculation_repo.list_by_workspace(
+                    workspace_uuid, limit=100000, offset=0
+                )
+                return list(metrics or []), list(calculations or [])
+
+            documents = document_repo.list_by_ids(selected_ids)
+            documents_by_id = {item.id: item for item in documents}
+
+            missing_ids = [
+                str(value)
+                for value in selected_ids
+                if value not in documents_by_id
+            ]
+            if missing_ids:
+                raise ValueError(
+                    f"Selected document(s) were not found: {', '.join(missing_ids)}"
+                )
+
+            foreign_ids = [
+                str(value)
+                for value in selected_ids
+                if documents_by_id[value].workspace_id != workspace_uuid
+            ]
+            if foreign_ids:
+                raise ValueError(
+                    "Selected document(s) do not belong to the requested workspace: "
+                    + ", ".join(foreign_ids)
+                )
+
+            metrics = []
+            for selected_id in selected_ids:
+                rows = metric_repo.list_by_document(
+                    selected_id, limit=100000, offset=0
+                )
+                metrics.extend(rows or [])
+
+            selected_id_strings = {str(value) for value in selected_ids}
+
+            workspace_calculations = calculation_repo.list_by_workspace(
+                workspace_uuid, limit=100000, offset=0
+            )
+
+            calculations = []
+            for calculation in workspace_calculations or []:
+                metadata = calculation.calculation_metadata
+                if not isinstance(metadata, Mapping):
+                    continue
+
+                calculation_document_id = metadata.get("document_id")
+                if (
+                    calculation_document_id is not None
+                    and str(calculation_document_id) in selected_id_strings
+                ):
+                    calculations.append(calculation)
+
+            return metrics, calculations
+
     def generate(self, *a, **k):
         return self._generate(*a, **k)
 
@@ -1486,7 +1895,11 @@ class ReportAgent:
             if target.pdf_bytes is None:
                 target.pdf_bytes = _generate_pdf_bytes(target)
             return target.pdf_bytes
-        res = self._generate(target, *a, **k) if (target is not None or a or k) else None
+        res = (
+            self._generate(target, *a, **k)
+            if (target is not None or a or k)
+            else None
+        )
         if res is None:
             res = self._generate()
         return res.pdf_bytes
@@ -1508,10 +1921,19 @@ class ReportAgent:
 
     def preview(self, target=None, *a, **k):
         if isinstance(target, ReportResult):
-            return target.preview_text or target.markdown or target.content or ""
+            return (
+                target.preview_text
+                or target.markdown
+                or target.content
+                or ""
+            )
         if isinstance(target, (bytes, bytearray)):
             return ""
-        res = self._generate(target, *a, **k) if (target is not None or a or k) else self._generate()
+        res = (
+            self._generate(target, *a, **k)
+            if (target is not None or a or k)
+            else self._generate()
+        )
         return res.preview_text or res.markdown or res.content or ""
 
     def preview_report(self, *a, **k):
@@ -1521,7 +1943,15 @@ class ReportAgent:
         return self.preview(*a, **k)
 
     def _storage_backend(self, storage=None, storage_backend=None, **k):
-        st = storage or storage_backend or k.get("storage") or k.get("storage_backend") or self.storage_backend or self.storage or self.storage_service
+        st = (
+            storage
+            or storage_backend
+            or k.get("storage")
+            or k.get("storage_backend")
+            or self.storage_backend
+            or self.storage
+            or self.storage_service
+        )
         if st is None and self.settings is not None:
             try:
                 from app.core.storage import create_storage_backend
@@ -1537,12 +1967,18 @@ class ReportAgent:
         result = None
         pdf_bytes = None
         storage_key_input = None
-        path = k.pop("path", None) or k.pop("output_path", None) or k.pop("file_path", None) or k.pop("pdf_path", None)
+        path = (
+            k.pop("path", None)
+            or k.pop("output_path", None)
+            or k.pop("file_path", None)
+            or k.pop("pdf_path", None)
+        )
         storage = k.pop("storage", None)
         storage_backend = k.pop("storage_backend", None)
         extension = k.pop("extension", ".pdf")
         filename = k.pop("filename", None) or k.pop("file_name", None)
 
+        # FIXED: Removed the extra backticks.
         if isinstance(target, ReportResult):
             result = target
         elif isinstance(target, (bytes, bytearray, memoryview)):
@@ -1558,8 +1994,11 @@ class ReportAgent:
             if getattr(result, "pdf_bytes", None) is None:
                 try:
                     result.pdf_bytes = _generate_pdf_bytes(result)
-                except Exception:
-                    result.pdf_bytes = b"%PDF-1.4\n"
+                except Exception as exc:
+                    result.pdf_bytes = None
+                    if hasattr(result, "warnings"):
+                        result.warnings = list(result.warnings or [])
+                        result.warnings.append(f"pdf_generation: {exc}")
             pdf_bytes = result.pdf_bytes
 
         if storage_key_input is not None:
@@ -1615,13 +2054,26 @@ class ReportAgent:
         return self.store(*a, **k)
 
     def export(self, *a, **k):
-        if k.get("storage") or k.get("storage_backend") or self.storage_backend or self.storage:
+        if (
+            k.get("storage")
+            or k.get("storage_backend")
+            or self.storage_backend
+            or self.storage
+        ):
             return self.store(*a, **k)
+
         if a and isinstance(a[0], ReportResult):
             res = a[0]
             if res.pdf_bytes is None:
-                res.pdf_bytes = _generate_pdf_bytes(res)
+                try:
+                    res.pdf_bytes = _generate_pdf_bytes(res)
+                except Exception as exc:
+                    res.pdf_bytes = None
+                    if hasattr(res, "warnings"):
+                        res.warnings = list(res.warnings or [])
+                        res.warnings.append(f"pdf_generation: {exc}")
             return res.pdf_bytes
+
         res = self._generate(*a, **k) if (a or k) else self._generate()
         return res.pdf_bytes
 
@@ -1631,15 +2083,21 @@ class ReportAgent:
     def download(self, target=None, *a, **k):
         storage = k.pop("storage", None)
         storage_backend = k.pop("storage_backend", None)
+
         if isinstance(target, ReportResult):
             if target.pdf_bytes is None:
                 try:
                     target.pdf_bytes = _generate_pdf_bytes(target)
-                except Exception:
-                    target.pdf_bytes = b"%PDF-1.4\n"
+                except Exception as exc:
+                    target.pdf_bytes = None
+                    if hasattr(target, "warnings"):
+                        target.warnings = list(target.warnings or [])
+                        target.warnings.append(f"pdf_generation: {exc}")
             return target.pdf_bytes
+
         if isinstance(target, (bytes, bytearray, memoryview)):
             return bytes(target)
+
         if isinstance(target, str):
             st = self._storage_backend(storage, storage_backend)
             if st is not None and hasattr(st, "read"):
@@ -1651,15 +2109,30 @@ class ReportAgent:
                 return Path(target).read_bytes()
             except Exception:
                 return b""
+
         sk = k.pop("storage_key", None) or k.pop("key", None)
         if sk is not None:
-            return self.download(sk, storage=storage, storage_backend=storage_backend)
-        res = self._generate(target, *a, **k) if (target is not None or a or k) else self._generate()
+            return self.download(
+                sk,
+                storage=storage,
+                storage_backend=storage_backend,
+            )
+
+        res = (
+            self._generate(target, *a, **k)
+            if (target is not None or a or k)
+            else self._generate()
+        )
+
         if res.pdf_bytes is None:
             try:
                 res.pdf_bytes = _generate_pdf_bytes(res)
-            except Exception:
-                res.pdf_bytes = b"%PDF-1.4\n"
+            except Exception as exc:
+                res.pdf_bytes = None
+                if hasattr(res, "warnings"):
+                    res.warnings = list(res.warnings or [])
+                    res.warnings.append(f"pdf_generation: {exc}")
+
         return res.pdf_bytes
 
     def download_report(self, *a, **k):
@@ -1673,6 +2146,8 @@ class ReportAgent:
 
     def retrieve(self, *a, **k):
         return self.download(*a, **k)
+
+
 def generate_report(*args: Any, **kwargs: Any) -> ReportResult:
     return ReportAgent().generate(*args, **kwargs)
 
@@ -1765,133 +2240,6 @@ def _wrap(text: Any, width: int = 95) -> list[str]:
 
 
 def _generate_pdf_bytes(report: Any) -> bytes:
-    # First attempt professional generation using pymupdf
-    try:
-        import pymupdf  # type: ignore
-
-        data = report
-        if hasattr(report, "as_dict") and callable(report.as_dict):
-            try:
-                data = report.as_dict()
-            except Exception:
-                data = report
-        if not isinstance(data, Mapping):
-            data = _as_mapping(data)
-
-        title = data.get("title") or data.get("report_title") or data.get("name") or "Financial Research Report"
-        exec_summary = data.get("executive_summary") or data.get("summary") or data.get("overview") or ""
-        sections = data.get("sections") or data.get("report_sections") or data.get("parts") or data.get("chapters") or []
-        citations = data.get("citations") or data.get("source_citations") or data.get("sources") or []
-
-        doc = pymupdf.open()
-        page_width, page_height = 595.0, 842.0  # A4
-        margin = 40.0
-        current_page = doc.new_page(width=page_width, height=page_height)
-        y = margin
-
-        def ensure_space_mupdf(needed: float):
-            nonlocal current_page, y
-            if y + needed > page_height - margin:
-                current_page = doc.new_page(width=page_width, height=page_height)
-                y = margin
-
-        # Header Title
-        current_page.insert_text(
-            pymupdf.Point(margin, y + 20),
-            title,
-            fontsize=18,
-            fontname="helv",
-            color=(0.1, 0.2, 0.4),
-        )
-        y += 35
-
-        # Subtitle / metadata
-        current_page.insert_text(
-            pymupdf.Point(margin, y + 10),
-            f"Generated: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')} | Multi-Agent Financial Research System",
-            fontsize=9,
-            fontname="helv",
-            color=(0.4, 0.4, 0.4),
-        )
-        y += 25
-
-        if exec_summary:
-            ensure_space_mupdf(50)
-            current_page.insert_text(
-                pymupdf.Point(margin, y + 14),
-                "Executive Summary",
-                fontsize=14,
-                fontname="helv",
-                color=(0.15, 0.25, 0.45),
-            )
-            y += 24
-            rect = pymupdf.Rect(margin, y, page_width - margin, page_height - margin)
-            rc = current_page.insert_textbox(rect, exec_summary, fontsize=10, fontname="helv")
-            if rc < 0:
-                current_page = doc.new_page(width=page_width, height=page_height)
-                y = margin
-                current_page.insert_textbox(pymupdf.Rect(margin, y, page_width - margin, page_height - margin), exec_summary, fontsize=10, fontname="helv")
-            y += min(150.0, max(40.0, len(exec_summary) * 0.25))
-
-        for sec in sections:
-            sm = _as_mapping(sec)
-            sec_title = sm.get("title") or sm.get("heading") or "Section"
-            sec_type = sm.get("type")
-            if sec_type in ("title", "executive_summary"):
-                continue
-            sec_content = sm.get("content") or sm.get("body") or sm.get("text") or ""
-            if not sec_content and not sm.get("table") and not sm.get("tables"):
-                continue
-
-            ensure_space_mupdf(40)
-            current_page.insert_text(
-                pymupdf.Point(margin, y + 14),
-                sec_title,
-                fontsize=13,
-                fontname="helv",
-                color=(0.15, 0.25, 0.45),
-            )
-            y += 22
-
-            if sec_content:
-                lines = sec_content.split("\n")
-                for line in lines:
-                    if not line.strip():
-                        y += 6
-                        continue
-                    ensure_space_mupdf(16)
-                    current_page.insert_text(
-                        pymupdf.Point(margin + 5, y + 10),
-                        line[:110],
-                        fontsize=9.5,
-                        fontname="helv",
-                        color=(0.1, 0.1, 0.1),
-                    )
-                    y += 14
-
-            tbl = sm.get("table")
-            if tbl and isinstance(tbl, list):
-                for row in tbl[:15]:
-                    ensure_space_mupdf(16)
-                    row_txt = "  |  ".join(str(cell) for cell in row)
-                    current_page.insert_text(
-                        pymupdf.Point(margin + 10, y + 10),
-                        row_txt[:100],
-                        fontsize=8.5,
-                        fontname="couri",
-                        color=(0.2, 0.2, 0.2),
-                    )
-                    y += 13
-            y += 10
-
-        pdf_bytes = doc.tobytes(garbage=3, deflate=True)
-        doc.close()
-        if pdf_bytes and len(pdf_bytes) > 500:
-            return pdf_bytes
-    except Exception:
-        pass
-
-    # Fallback to pure-Python PDF 1.4 generation
     data = report
     if hasattr(report, "as_dict") and callable(report.as_dict):
         try:
@@ -1901,10 +2249,31 @@ def _generate_pdf_bytes(report: Any) -> bytes:
     if not isinstance(data, Mapping):
         data = _as_mapping(data)
 
-    title = data.get("title") or data.get("report_title") or data.get("name") or "Financial Research Report"
-    exec_summary = data.get("executive_summary") or data.get("summary") or data.get("overview") or ""
-    sections = data.get("sections") or data.get("report_sections") or data.get("parts") or data.get("chapters") or []
-    citations = data.get("citations") or data.get("source_citations") or data.get("sources") or []
+    title = (
+        data.get("title")
+        or data.get("report_title")
+        or data.get("name")
+        or "Financial Research Report"
+    )
+    exec_summary = (
+        data.get("executive_summary")
+        or data.get("summary")
+        or data.get("overview")
+        or ""
+    )
+    sections = (
+        data.get("sections")
+        or data.get("report_sections")
+        or data.get("parts")
+        or data.get("chapters")
+        or []
+    )
+    citations = (
+        data.get("citations")
+        or data.get("source_citations")
+        or data.get("sources")
+        or []
+    )
     traceability = data.get("traceability") or data.get("claim_evidence") or []
 
     blocks: list[tuple[str, Any]] = []
@@ -1915,8 +2284,19 @@ def _generate_pdf_bytes(report: Any) -> bytes:
 
     for sec in sections:
         sm = _as_mapping(sec)
-        sec_title = sm.get("title") or sm.get("heading") or sm.get("name") or "Section"
-        sec_content = sm.get("content") or sm.get("body") or sm.get("text") or sm.get("markdown") or ""
+        sec_title = (
+            sm.get("title")
+            or sm.get("heading")
+            or sm.get("name")
+            or "Section"
+        )
+        sec_content = (
+            sm.get("content")
+            or sm.get("body")
+            or sm.get("text")
+            or sm.get("markdown")
+            or ""
+        )
         if sm.get("type") == "title":
             continue
         if sm.get("type") == "executive_summary":
@@ -1931,10 +2311,20 @@ def _generate_pdf_bytes(report: Any) -> bytes:
         for t in tables:
             if t:
                 blocks.append(("table", t))
-        for sub in (sm.get("subsections") or sm.get("children") or sm.get("sections") or []):
+        for sub in (
+            sm.get("subsections")
+            or sm.get("children")
+            or sm.get("sections")
+            or []
+        ):
             subm = _as_mapping(sub)
             st = subm.get("title") or subm.get("heading") or "Subsection"
-            sc = subm.get("content") or subm.get("body") or subm.get("text") or ""
+            sc = (
+                subm.get("content")
+                or subm.get("body")
+                or subm.get("text")
+                or ""
+            )
             blocks.append(("h3", st))
             if sc:
                 blocks.append(("p", sc))
@@ -1944,16 +2334,37 @@ def _generate_pdf_bytes(report: Any) -> bytes:
         for c in citations:
             cm = _as_mapping(c)
             doc = cm.get("document_title") or cm.get("document_id") or "source"
-            page = cm.get("page") or cm.get("page_number") or cm.get("page_range") or "n/a"
+            page = (
+                cm.get("page")
+                or cm.get("page_number")
+                or cm.get("page_range")
+                or "n/a"
+            )
             blocks.append(("bullet", f"{doc} — page {page}"))
 
     if traceability:
         blocks.append(("h2", "Traceability"))
         for e in traceability:
             em = _as_mapping(e)
-            claim = em.get("claim") or em.get("statement") or em.get("text") or ""
+            claim = (
+                em.get("claim")
+                or em.get("statement")
+                or em.get("text")
+                or ""
+            )
             cits = em.get("citations") or em.get("source_citations") or []
-            src = ", ".join(str(_as_mapping(c).get("chunk_id") or _as_mapping(c).get("id") or _as_mapping(c).get("document_id")) for c in cits) if cits else "no source"
+            src = (
+                ", ".join(
+                    str(
+                        _as_mapping(c).get("chunk_id")
+                        or _as_mapping(c).get("id")
+                        or _as_mapping(c).get("document_id")
+                    )
+                    for c in cits
+                )
+                if cits
+                else "no source"
+            )
             blocks.append(("bullet", f"{claim} => {src}"))
 
     pages: list[list[tuple[float, float, int, str]]] = []
@@ -1992,7 +2403,11 @@ def _generate_pdf_bytes(report: Any) -> bytes:
     def add_table(rows):
         nonlocal y
         for row in rows:
-            cells = [str(x) for x in row] if isinstance(row, (list, tuple)) else [str(row)]
+            cells = (
+                [str(x) for x in row]
+                if isinstance(row, (list, tuple))
+                else [str(row)]
+            )
             line = " | ".join(cells)
             add_text(line, 9, indent=0, space_after=1)
 
@@ -2037,30 +2452,46 @@ def _generate_pdf_bytes(report: Any) -> bytes:
     page_start = 4
     content_start = page_start + len(pages)
 
-    write_obj(font_id, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    write_obj(
+        font_id,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    )
 
     content_ids = []
     cid = content_start
     for page_lines in pages:
         stream = []
         for (x, yy, size, txt) in page_lines:
-            stream.append(f"BT /F1 {size} Tf {x} {yy} Td ({_pdf_escape(txt)}) Tj ET")
+            stream.append(
+                f"BT /F1 {size} Tf {x} {yy} Td "
+                f"({_pdf_escape(txt)}) Tj ET"
+            )
         content = "\n".join(stream) + "\n"
-        write_obj(cid, f"<< /Length {len(content.encode('latin-1'))} >>\nstream\n{content}endstream")
+        write_obj(
+            cid,
+            f"<< /Length {len(content.encode('latin-1'))} >>\n"
+            f"stream\n{content}endstream",
+        )
         content_ids.append(cid)
         cid += 1
 
     page_ids = []
     pid = page_start
     for i in range(len(pages)):
-        write_obj(pid, f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-                       f"/Resources << /Font << /F1 {font_id} 0 R >> >> "
-                       f"/Contents {content_ids[i]} 0 R >>")
+        write_obj(
+            pid,
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            f"/Resources << /Font << /F1 {font_id} 0 R >> >> "
+            f"/Contents {content_ids[i]} 0 R >>",
+        )
         page_ids.append(pid)
         pid += 1
 
     kids = " ".join(f"{p} 0 R" for p in page_ids)
-    write_obj(2, f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>")
+    write_obj(
+        2,
+        f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>",
+    )
     write_obj(1, "<< /Type /Catalog /Pages 2 0 R >>")
 
     total_objects = content_start + len(pages) - 1
@@ -2070,10 +2501,18 @@ def _generate_pdf_bytes(report: Any) -> bytes:
     buf.extend(b"0000000000 65535 f \n")
     for n in range(1, total_objects + 1):
         off = offsets[n] if n < len(offsets) else 0
-        buf.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
+        buf.extend(
+            f"{off:010d} 00000 n \n".encode("latin-1")
+        )
 
-    buf.extend(f"trailer\n<< /Size {total_objects + 1} /Root 1 0 R >>\n".encode("latin-1"))
-    buf.extend(f"startxref\n{xref_offset}\n%%EOF\n".encode("latin-1"))
+    buf.extend(
+        f"trailer\n<< /Size {total_objects + 1} /Root 1 0 R >>\n".encode(
+            "latin-1"
+        )
+    )
+    buf.extend(
+        f"startxref\n{xref_offset}\n%%EOF\n".encode("latin-1")
+    )
 
     return bytes(buf)
 

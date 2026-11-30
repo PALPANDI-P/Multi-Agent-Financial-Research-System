@@ -1,4 +1,4 @@
-import { request } from './client'
+import { request, requestBlob } from './client'
 import type {
   FinancialAgentResult,
   FinancialCalculationCreatePayload,
@@ -226,6 +226,18 @@ export function runComparison(
   signal?: AbortSignal,
 ): Promise<FinancialAgentResult> {
   return request<FinancialAgentResult>(`/workspaces/${enc(workspaceId)}/compare`, {
+    method: 'POST',
+    body: payload,
+    signal,
+  })
+}
+
+export function downloadReportPdf(
+  workspaceId: string,
+  payload: ReportRequestPayload,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  return requestBlob(`/workspaces/${enc(workspaceId)}/reports/pdf`, {
     method: 'POST',
     body: payload,
     signal,

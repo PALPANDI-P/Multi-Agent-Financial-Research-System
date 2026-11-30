@@ -1057,7 +1057,6 @@ class FinancialValidationAndCalculationService:
 
         if workspace_id is None:
             return result
-
         from app.repositories.financial_calculation_repository import (
             FinancialCalculationRepository,
         )
@@ -1071,22 +1070,33 @@ class FinancialValidationAndCalculationService:
             and item.get("reporting_period") is not None
         }))
 
+        calculation_metadata = {}
+        if isinstance(result.metadata, dict):
+            calculation_metadata.update(result.metadata)
+        if isinstance(result.calculation_metadata, dict):
+            calculation_metadata.update(result.calculation_metadata)
+        if document_id is not None:
+            calculation_metadata["related_document_id"] = str(document_id)
+            calculation_metadata["source_document_id"] = str(document_id)
+            calculation_metadata["document_id"] = str(document_id)
+
         with self.session_factory() as session:
             repo = FinancialCalculationRepository(session)
 
-            if document_id is not None:
+            existing_rows = []
+            if document_id is not None and hasattr(repo, "list_by_document"):
                 existing_rows = repo.list_by_document(
                     workspace_id,
                     document_id,
                     limit=10000,
                     offset=0,
-                )
-            else:
+                ) or []
+            elif hasattr(repo, "list_by_workspace"):
                 existing_rows = repo.list_by_workspace(
                     workspace_id,
                     limit=10000,
                     offset=0,
-                )
+                ) or []
 
             matching_row = None
 
@@ -1123,9 +1133,7 @@ class FinancialValidationAndCalculationService:
                     "parent_calculation_id"
                 ),
                 "description": kwargs.get("description"),
-                "calculation_metadata": (
-                    result.calculation_metadata or result.metadata
-                ),
+                "calculation_metadata": calculation_metadata,
                 "input_metrics": input_metrics,
                 "execution_context": result.execution_context,
                 "confidence_score": result.confidence_score,

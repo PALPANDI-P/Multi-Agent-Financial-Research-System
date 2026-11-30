@@ -1003,12 +1003,18 @@ def generate_report(
         kwargs["title"] = payload.title
     if payload.question or payload.query:
         kwargs["question"] = payload.question or payload.query
-    if payload.document_ids:
+    if payload.document_ids is not None:
         kwargs["document_ids"] = payload.document_ids
     if payload.top_k or payload.limit:
         kwargs["top_k"] = payload.top_k or payload.limit
+
     try:
         result = agent.generate_report(**kwargs)
+    except ValueError as exc:
+        raise HTTPIxception(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
     except Exception:
         try:
             result = agent.generate(**kwargs)
@@ -1039,7 +1045,7 @@ def generate_report(
 @router.get("/workspaces/{workspace_id}/reports/{report_id}/download", response_class=Response)
 @router.get("/workspaces/{workspace_id}/reports/{report_id}/pdf", response_class=Response)
 @router.get("/workspaces/{workspace_id}/reports/download", response_class=Response)
-def download_report_pdf(
+def get_report_pdf(
     workspace_id: UUID,
     report_id: str | None = None,
     session_factory: Annotated[Callable[[], Session] | None, Depends(get_session_factory)] = None,
@@ -1073,6 +1079,69 @@ def download_report_pdf(
         content=content,
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@router.post("/workspaces/{workspace_id}/reports/pdf")
+def download_report_pdf(
+    workspace_id: UUID,
+    payload: ReportRequest,
+    session_factory: Annotated[Callable[[], Session], Depends(get_session_factory)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    search_service: Annotated[Any, Depends(get_search_service)],
+    settings: SettingsDep,
+    current_user: CurrentUserDep,
+) -> Response:
+    _verify_workspace(workspace_id, workspace_service, current_user)
+
+    agent = ReportAgent(
+        session_factory=session_factory,
+        search_service=search_service,
+        settings=settings,
+    )
+
+    kwargs = {"workspace_id": workspace_id}
+
+    if payload.title:
+        kwargs["title"] = payload.title
+
+    if payload.question or payload.query:
+        kwargs["question"] = payload.question or payload.query
+
+    if payload.document_ids is not None:
+        kwargs["document_ids"] = payload.document_ids
+
+    if payload.top_k or payload.limit:
+        kwargs["top_k"] = payload.top_k or payload.limit
+
+    try:
+        result = agent.generate_report(**kwargs)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    pdf_bytes = getattr(result, "pdf_bytes", None)
+
+    if not isinstance(pdf_bytes, (bytes, bytearray, memoryview)):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="PDF generation failed.",
+        )
+
+    filename = str(
+        getattr(result, "filename", None) or "financial-report.pdf"
+    )
+    filename = filename.split("/")[-1].split("\\")[-1]
+    filename = filename.replace('"', "").replace("\r", "").replace("\n", "")
+
+    return Response(
+        content=bytes(pdf_bytes),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"'
+        },
     )
 
 

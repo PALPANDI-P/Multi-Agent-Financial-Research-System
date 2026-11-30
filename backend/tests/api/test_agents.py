@@ -75,6 +75,31 @@ def test_report_generation(client: TestClient, pdf_bytes: bytes) -> None:
     response = client.post(f"/api/v1/workspaces/{workspace_id}/reports", json={})
     assert response.status_code == 201, response.text
 
+def test_report_generation_for_selected_documents(
+    client: TestClient, pdf_bytes: bytes
+) -> None:
+    workspace_id = _workspace(client)
+
+    document_ids = []
+    for filename, content in [
+        ("first.pdf", pdf_bytes),
+        ("second.pdf", pdf_bytes + b"\n% second document\n"),
+    ]:
+        response = client.post(
+            f"/api/v1/workspaces/{workspace_id}/documents",
+            files={"file": (filename, content, "application/pdf")},
+        )
+        assert response.status_code == 201, response.text
+        document_ids.append(response.json()["document_id"])
+
+    assert len(set(document_ids)) == 2
+
+    response = client.post(
+        f"/api/v1/workspaces/{workspace_id}/reports",
+        json={"document_ids": document_ids},
+    )
+    assert response.status_code == 201, response.text
+    assert set(response.json()["document_ids"]) == set(document_ids)
 
 def test_red_flag_invalid_workspace(client: TestClient) -> None:
     response = client.post(f"/api/v1/workspaces/{uuid4()}/red-flag-analysis")
@@ -87,3 +112,18 @@ def test_research_invalid_workspace(client: TestClient) -> None:
         json={"question": "What was total revenue?"},
     )
     assert response.status_code == 404
+
+def test_report_pdf_download(client: TestClient, pdf_bytes: bytes) -> None:
+    workspace_id = _workspace(client)
+    _upload(client, workspace_id, pdf_bytes)
+
+    response = client.post(
+        f"/api/v1/workspaces/{workspace_id}/reports/pdf",
+        json={},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("application/pdf")
+    assert ".pdf" in response.headers.get("content-disposition", "")
+    assert response.content.startswith(b"%PDF")
+
