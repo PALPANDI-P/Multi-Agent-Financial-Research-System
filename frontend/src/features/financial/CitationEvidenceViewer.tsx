@@ -1,8 +1,6 @@
 import { useState } from 'react'
-import type { FormEvent } from 'react'
 import { describeError } from '../../api/client'
-import { Alert, Button, Card, CardBody, CardHeader, EmptyState, Input, SkeletonRows } from '../../components'
-import { useValidateCitation } from '../../hooks/useFinancial'
+import { Alert, Button, Card, CardBody, CardHeader, EmptyState, SkeletonRows } from '../../components'
 import { listCitations } from '../../api/financial'
 
 export interface CitationEvidenceViewerProps {
@@ -13,8 +11,6 @@ export function CitationEvidenceViewer({ workspaceId }: CitationEvidenceViewerPr
   const [items, setItems] = useState<Array<Record<string, unknown>>>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<{ message: string; code: string } | null>(null)
-  const [citationJson, setCitationJson] = useState('')
-  const validate = useValidateCitation()
 
   const load = async () => {
     setLoading(true)
@@ -30,28 +26,11 @@ export function CitationEvidenceViewer({ workspaceId }: CitationEvidenceViewerPr
     }
   }
 
-  const handleValidate = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setError(null)
-    try {
-      const parsed = citationJson.trim() ? JSON.parse(citationJson) : {}
-      const result = await validate.mutateAsync(parsed)
-      if (result.valid) {
-        setError(null)
-      } else {
-        setError({ message: result.errors.join(', ') || 'Invalid citation', code: 'invalid_citation' })
-      }
-    } catch (caught) {
-      const described = describeError(caught)
-      setError(described)
-    }
-  }
-
   return (
     <Card>
       <CardHeader
         title="Citations & evidence"
-        description="Browse and validate citations for this workspace."
+        description="Browse citations and source evidence for this workspace."
         actions={
           <Button variant="secondary" size="sm" onClick={() => void load()}>
             Load citations
@@ -74,31 +53,29 @@ export function CitationEvidenceViewer({ workspaceId }: CitationEvidenceViewerPr
         {items.length > 0 ? (
           <ul className="flex flex-col gap-2">
             {items.map((item, index) => (
-              <li key={index} className="rounded-card border border-line bg-surface p-3 text-caption text-ink-muted">
-                <span className="font-mono text-ink-subtle">[{index + 1}]</span>{' '}
-                {String(item.document_title ?? item.title ?? item.document_id ?? 'Citation')}
-                {typeof item.content === 'string' ? <p className="mt-1 text-ink">{item.content}</p> : null}
+              <li
+                key={index}
+                className="rounded-card border border-line bg-surface p-3 text-caption text-ink-muted"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-ink">
+                    <span className="font-mono text-ink-subtle">[{index + 1}]</span>{' '}
+                    {String(item.document_title ?? item.title ?? item.document_id ?? 'Citation')}
+                  </span>
+                  {item.page ? (
+                    <span className="text-xs text-ink-subtle">Page {String(item.page)}</span>
+                  ) : null}
+                </div>
+                {typeof item.content === 'string' ? (
+                  <p className="mt-1 text-ink">{item.content}</p>
+                ) : null}
               </li>
             ))}
           </ul>
         ) : null}
-
-        <form onSubmit={handleValidate} className="flex flex-col gap-2">
-          <Input
-            label="Validate citation (JSON)"
-            id="citation-json"
-            value={citationJson}
-            onChange={(event) => setCitationJson(event.target.value)}
-            placeholder='{"chunk_id":"..."}'
-          />
-          <div>
-            <Button type="submit" loading={validate.isPending} variant="secondary">
-              Validate
-            </Button>
-          </div>
-        </form>
       </CardBody>
     </Card>
   )
 }
+
 

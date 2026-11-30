@@ -124,6 +124,7 @@ class DocumentAgent:
             return self._fail(document_id, job_id, exc)
 
         # Run financial extraction after pipeline completion and persist metrics.
+        
         try:
             from app.agents.financial_extraction_agent import FinancialExtractionAgent
             from app.repositories.financial_metric_repository import FinancialMetricRepository
@@ -134,42 +135,202 @@ class DocumentAgent:
                 workspace_id=document.workspace_id,
             )
 
-            with self._session_factory() as session:
-                repo = FinancialMetricRepository(session)
-                repo.delete_by_document(document_id, commit=False)
-                for metric in getattr(extraction, "metrics", []) or []:
-                    metric_type = getattr(metric, "metric_type", None)
-                    metric_name = getattr(metric, "metric_name", None)
-                    metric_value = getattr(metric, "metric_value", None)
-                    if not metric_type or not metric_name or metric_value is None:
-                        continue
-                    repo.create(
-                        workspace_id=document.workspace_id,
-                        document_id=document_id,
-                        metric_type=metric_type,
-                        metric_name=metric_name,
-                        metric_value=metric_value,
-                        currency=getattr(metric, "currency", None),
-                        unit=getattr(metric, "unit", None),
-                        source_document_chunk=str(
-                            getattr(metric, "source_document_chunk", None)
-                            or getattr(metric, "source_evidence", None)
-                            or getattr(metric, "source_excerpt", None)
-                            or ""
-                        ),
-                        is_estimated=bool(getattr(metric, "is_estimated", False)),
-                        is_projected=bool(getattr(metric, "is_projected", False)),
-                        notes=getattr(metric, "notes", None),
-                        commit=False,
+            extracted_metrics = getattr(extraction, "metrics", []) or []
+            extraction_errors = getattr(extraction, "errors", []) or []
+
+            if extraction_errors:
+                raise RuntimeError(
+                    f"Financial extraction returned errors: {extraction_errors}"
+                )
+
+            if not extracted_metrics:
+                logger.warning(
+                    "Financial extraction returned no metrics for document %s. "
+                    "Existing metrics were preserved.",
+                    document_id,
+                )
+            else:
+                if (
+                    str(getattr(extraction, "document_id", "")) != str(document_id)
+                    or str(getattr(extraction, "workspace_id", ""))
+                    != str(document.workspace_id)
+                ):
+                    raise RuntimeError(
+                        "Extraction result document/workspace does not match "
+                        "the requested document."
                     )
-                session.commit()
+
+                
+            valid_metrics = [
+                metric
+                for metric in extracted_metrics
+                if (
+                    getattr(metric, "metric_type", None)
+                    and getattr(metric, "metric_name", None)
+                    and getattr(metric, "metric_value", None) is not None
+                )
+            ]
+
+            if not valid_metrics:
+                logger.warning(
+                    "No valid financial metrics found for document %s. "
+                    "Existing metrics were preserved.",
+                    document_id,
+                )
+            else:
+                with self._session_factory() as session:
+                    repo = FinancialMetricRepository(session)
+                    repo.delete_by_document(document_id, commit=False)
+
+                    for metric in valid_metrics:
+                        repo.create(
+                            workspace_id=document.workspace_id,
+                            document_id=document_id,
+                            metric_type=metric.metric_type,
+                            metric_name=metric.metric_name,
+                            metric_value=metric.metric_value,
+                            currency=getattr(metric, "currency", None),
+                            unit=getattr(metric, "unit", None),
+                            context={
+                                "reporting_period": getattr(
+                                    metric, "reporting_period", None
+                                )
+                            },
+                            source_document_chunk=str(
+                                getattr(metric, "source_document_chunk", None)
+                                or getattr(metric, "source_evidence", None)
+                                or getattr(metric, "source_excerpt", None)
+                                or ""
+                            ),
+                            is_estimated=bool(
+                                getattr(metric, "is_estimated", False)
+                            ),
+                            is_projected=bool(
+                                getattr(metric, "is_projected", False)
+                            ),
+                            notes=getattr(metric, "notes", None),
+                            commit=False,
+                        )
+
+                    session.commit()
+
         except Exception as exc:
             logger.warning(
-                "financial extraction for document %s failed: %s",
+                "Financial extraction for document %s failed: %s. "
+                "Existing metrics were preserved if the transaction was not committed.",
                 document_id,
                 exc,
             )
 
+                # Automatically calculate financial ratios and run red-flag analysis.
+        try:
+            from app.agents.red_flag_agent import RedFlagAgent
+            from app.repositories.financial_metric_repository import (
+                FinancialMetricRepository,
+            )
+            from app.services.financial_validation_calculation_service import (
+                FinancialValidationAndCalculationService,
+            )
+
+            # Load the metrics saved for this specific document.
+            with self._session_factory() as session:
+                metric_repo = FinancialMetricRepository(session)
+                metric_rows = metric_repo.list_by_document(
+                    document_id,
+                    workspace_id=document.workspace_id,
+                    limit=100000,
+                    offset=0,
+                )
+
+                metrics = []
+                for row in metric_rows:
+                    context = getattr(row, "context", None) or {}
+
+                    metrics.append({
+                        "metric_type": row.metric_type,
+                        "metric_name": row.metric_name,
+                        "metric_value": row.metric_value,
+                        "currency": getattr(row, "currency", None),
+                        "unit": getattr(row, "unit", None),
+                        "reporting_period": (
+                            context.get("reporting_period")
+                            or context.get("period")
+                            or context.get("fiscal_period")
+                        ),
+                        "source_evidence": getattr(
+                            row, "source_document_chunk", None
+                        ),
+                        "context": context,
+                    })
+
+            logger.info(
+                "Red-flag input diagnostics for document %s: "
+                "metric_count=%s, metrics=%s",
+                document_id,
+                len(metrics),
+                [
+                    {
+                        "type": m.get("metric_type"),
+                        "name": m.get("metric_name"),
+                        "period": m.get("reporting_period"),
+                        "currency": m.get("currency"),
+                        "unit": m.get("unit"),
+                    }
+                    for m in metrics
+                ],
+            )
+
+
+            if metrics:
+                calculation_service = FinancialValidationAndCalculationService(
+                    session_factory=self._session_factory,
+                )
+
+                calculations = calculation_service.calculate_and_store(
+                    metrics=metrics,
+                    workspace_id=document.workspace_id,
+                    document_id=document_id,
+                )
+
+                logger.info(
+                    "Saved %s financial calculations for document %s",
+                    len(calculations or []),
+                    document_id,
+                )
+
+                red_flag_agent = RedFlagAgent(
+                    session_factory=self._session_factory,
+                )
+
+                red_flag_result = red_flag_agent.analyze_and_store(
+                    workspace_id=document.workspace_id,
+                    document_id=document_id,
+                )
+
+                
+                logger.info(
+                    "Red-flag analysis completed: document=%s, "
+                    "metrics=%s, calculations=%s, findings=%s, warnings=%s",
+                    document_id,
+                    getattr(red_flag_result, "metrics_count", None),
+                    getattr(red_flag_result, "calculations_count", None),
+                    len(getattr(red_flag_result, "findings", []) or []),
+                    getattr(red_flag_result, "warnings", []),
+                )
+
+            else:
+                logger.warning(
+                    "No saved financial metrics available for analysis "
+                    "of document %s",
+                    document_id,
+                )
+
+        except Exception:
+            logger.exception(
+                "Financial calculations or red-flag analysis failed "
+                "for document %s",
+                document_id,
+            )
         self._mark_completed(job_id)
         self._apply_metadata(document_id, result.metadata)
 

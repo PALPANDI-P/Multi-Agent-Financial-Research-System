@@ -186,14 +186,14 @@ class Citation:
             return copy.deepcopy(value)
         mapping = _as_mapping(value)
         if not mapping:
-            if value is None:
+            if value is None or (isinstance(value, (dict, Mapping)) and len(value) == 0):
                 return cls()
             return cls(excerpt=_norm_str(value), source=value)
         return cls(
             id=_first(mapping, "id", "citation_id", "source_id", "uuid"),
             citation_id=_first(mapping, "citation_id", "id", "source_id"),
             source_type=_first(mapping, "source_type", "type", "kind", "source_kind"),
-            source_id=_first(mapping, "source_id", "id", "chunk_id", "document_id"),
+            source_id=_first(mapping, "source_id", "source_reference", "reference", "source_ref", "id", "chunk_id", "document_id"),
             source=_first(mapping, "source", "source_object", "resolved_source"),
             document_id=_first(mapping, "document_id", "doc_id", "document"),
             workspace_id=_first(mapping, "workspace_id", "workspace"),
@@ -208,8 +208,8 @@ class Citation:
             page_end=_first(mapping, "page_end", "end_page", "page"),
             section=_first(mapping, "section", "section_heading", "heading"),
             section_heading=_first(mapping, "section_heading", "section", "heading"),
-            excerpt=_first(mapping, "excerpt", "quote", "source_text", "source_excerpt", "snippet", "text", "content"),
-            quote=_first(mapping, "quote", "excerpt", "source_text", "snippet"),
+            excerpt=_first(mapping, "excerpt", "quote", "source_text", "source_excerpt", "snippet", "text", "content", "evidence"),
+            quote=_first(mapping, "quote", "excerpt", "source_text", "snippet", "evidence"),
             source_text=_first(mapping, "source_text", "excerpt", "quote", "snippet"),
             source_excerpt=_first(mapping, "source_excerpt", "excerpt", "quote", "source_text"),
             title=_first(mapping, "title", "document_title", "source_title"),

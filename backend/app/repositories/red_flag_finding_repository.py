@@ -87,22 +87,35 @@ class RedFlagFindingRepository:
         stmt = stmt.offset(offset).limit(limit)
         return list(self._session.scalars(stmt))
 
+    
     def list_by_document(
         self,
         document_id: UUID,
         *,
+        workspace_id: UUID | None = None,
         severity=None,
         status=None,
         limit=100,
         offset=0,
     ) -> list[RedFlagFinding]:
-        stmt = select(RedFlagFinding).where(RedFlagFinding.document_id == document_id)
+        stmt = select(RedFlagFinding).where(
+            RedFlagFinding.document_id == document_id
+        )
+
+        if workspace_id is not None:
+            stmt = stmt.where(
+                RedFlagFinding.workspace_id == workspace_id
+            )
+
         if severity is not None:
             stmt = stmt.where(RedFlagFinding.severity == severity)
+
         if status is not None:
             stmt = stmt.where(RedFlagFinding.status == status)
+
         stmt = stmt.offset(offset).limit(limit)
         return list(self._session.scalars(stmt))
+
 
     def delete(self, row: RedFlagFinding, *, commit=True) -> None:
         self._session.delete(row)

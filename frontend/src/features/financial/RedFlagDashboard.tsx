@@ -42,6 +42,8 @@ import {
 
   useAnalyzeRedFlags,
 
+  useAnalyzeDocument,
+
   useRedFlagFindings,
 
   useUpdateRedFlagFinding,
@@ -88,7 +90,8 @@ export function RedFlagDashboard({ workspaceId, documentId }: RedFlagDashboardPr
 
   })
 
-  const analyze = useAnalyzeRedFlags(workspaceId)
+ const analyze = useAnalyzeRedFlags(workspaceId)
+const analyzeDocument = useAnalyzeDocument(workspaceId, documentId ?? '')
 
   const updateFinding = useUpdateRedFlagFinding(workspaceId)
 
@@ -99,18 +102,16 @@ export function RedFlagDashboard({ workspaceId, documentId }: RedFlagDashboardPr
   const error = findingsQuery.error ? describeError(findingsQuery.error) : null
 
   const handleAnalyze = async () => {
-
-    try {
-
-      await analyze.mutateAsync({ documentId })
-
-    } catch {
-
-      // rendered below
-
+  try {
+    if (documentId) {
+      await analyzeDocument.mutateAsync()
+    } else {
+      await analyze.mutateAsync({})
     }
-
+  } catch {
+    // Error displayed below
   }
+}
 
   const handleResolve = async (finding: RedFlagFindingRead) => {
 
@@ -158,11 +159,13 @@ export function RedFlagDashboard({ workspaceId, documentId }: RedFlagDashboardPr
 
         actions={
 
-          <Button onClick={handleAnalyze} loading={analyze.isPending} loadingLabel="Analyzing">
-
-            {documentId ? 'Analyze document' : 'Analyze workspace'}
-
-          </Button>
+          <Button
+             onClick={handleAnalyze}
+            loading={documentId ? analyzeDocument.isPending : analyze.isPending}
+              loadingLabel="Analyzing"
+>
+  {documentId ? 'Analyze document' : 'Analyze workspace'}
+</Button>
 
         }
 
@@ -170,11 +173,10 @@ export function RedFlagDashboard({ workspaceId, documentId }: RedFlagDashboardPr
 
       <CardBody className="flex flex-col gap-3">
 
-        {(analyze.error || updateFinding.error || deleteFinding.error) && (
-
+       {(analyze.error || analyzeDocument.error || updateFinding.error || deleteFinding.error) && (
           <Alert tone="danger" title="Red flag action failed" code={describeError(analyze.error ?? updateFinding.error ?? deleteFinding.error).code}>
 
-            {describeError(analyze.error ?? updateFinding.error ?? deleteFinding.error).message}
+            {describeError((documentId ? analyzeDocument.error : analyze.error) ?? updateFinding.error ?? deleteFinding.error).message}
 
           </Alert>
 
@@ -368,15 +370,13 @@ export function RedFlagDashboard({ workspaceId, documentId }: RedFlagDashboardPr
 
         )}
 
-        {analyze.data ? (
-
-          <Alert tone="success" title="Analysis complete">
-
-            {String((analyze.data as Record<string, unknown>).summary ? JSON.stringify((analyze.data as Record<string, unknown>).summary) : 'Red flag analysis finished.')}
-
-          </Alert>
-
-        ) : null}
+        {(documentId ? analyzeDocument.data : analyze.data) ? (
+  <Alert tone="success" title="Analysis complete">
+    {documentId
+      ? `Document analysis completed. Calculations generated: ${String(analyzeDocument.data?.calculations_generated ?? 0)}.`
+      : 'Workspace red flag analysis finished.'}
+  </Alert>
+) : null}
 
       </CardBody>
 

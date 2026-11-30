@@ -1043,55 +1043,119 @@ class FinancialValidationAndCalculationService:
     def calculate_operating_profit_margin(self, *a, **k): return self.calculate_operating_margin(*a, **k)
     def calculate_net_profit_margin(self, *a, **k): return self.calculate_net_margin(*a, **k)
     def calculate_debt_to_equity_ratio(self, *a, **k): return self.calculate_debt_to_equity(*a, **k)
+    
     def _store_one(self, result: CalculationResult, **kwargs: Any) -> CalculationResult:
         if self.session_factory is None:
             return result
-        workspace_id = kwargs.get("workspace_id")
-        if workspace_id is None:
-            workspace_id = getattr(result, "workspace_id", None)
+
+        workspace_id = kwargs.get("workspace_id") or getattr(
+            result, "workspace_id", None
+        )
+        document_id = kwargs.get("document_id") or getattr(
+            result, "document_id", None
+        )
+
         if workspace_id is None:
             return result
-        try:
-            from app.repositories.financial_calculation_repository import (
-                FinancialCalculationRepository,
-            )
-        except Exception:
-            return result
-        try:
-            with self.session_factory() as session:
-                repo = FinancialCalculationRepository(session)
-                calculation_metadata = {}
-                if isinstance(result.metadata, dict):
-                    calculation_metadata.update(result.metadata)
-                if isinstance(result.calculation_metadata, dict):
-                    calculation_metadata.update(result.calculation_metadata)
+        from app.repositories.financial_calculation_repository import (
+            FinancialCalculationRepository,
+        )
 
-                document_id = kwargs.get("document_id") or result.document_id
-                if document_id is not None:
-                    calculation_metadata["document_id"] = str(document_id)
+        input_metrics = result.input_metrics or []
 
+        periods = tuple(sorted({
+            str(item.get("reporting_period"))
+            for item in input_metrics
+            if isinstance(item, dict)
+            and item.get("reporting_period") is not None
+        }))
+
+        calculation_metadata = {}
+        if isinstance(result.metadata, dict):
+            calculation_metadata.update(result.metadata)
+        if isinstance(result.calculation_metadata, dict):
+            calculation_metadata.update(result.calculation_metadata)
+        if document_id is not None:
+            calculation_metadata["related_document_id"] = str(document_id)
+            calculation_metadata["source_document_id"] = str(document_id)
+            calculation_metadata["document_id"] = str(document_id)
+
+        with self.session_factory() as session:
+            repo = FinancialCalculationRepository(session)
+
+            existing_rows = []
+            if document_id is not None and hasattr(repo, "list_by_document"):
+                existing_rows = repo.list_by_document(
+                    workspace_id,
+                    document_id,
+                    limit=10000,
+                    offset=0,
+                ) or []
+            elif hasattr(repo, "list_by_workspace"):
+                existing_rows = repo.list_by_workspace(
+                    workspace_id,
+                    limit=10000,
+                    offset=0,
+                ) or []
+
+            matching_row = None
+
+            for row in existing_rows:
+                existing_inputs = row.input_metrics or []
+
+                existing_periods = tuple(sorted({
+                    str(item.get("reporting_period"))
+                    for item in existing_inputs
+                    if isinstance(item, dict)
+                    and item.get("reporting_period") is not None
+                }))
+
+                if (
+                    row.calculation_name == result.calculation_name
+                    and row.calculation_type == result.calculation_type
+                    and existing_periods == periods
+                ):
+                    matching_row = row
+                    break
+
+            fields = {
+                "calculation_type": result.calculation_type,
+                "calculation_name": result.calculation_name,
+                "formula": result.formula,
+                "result_value": (
+                    result.result_value
+                    if result.result_value is not None
+                    else Decimal("0")
+                ),
+                "currency": result.currency,
+                "unit": result.unit,
+                "parent_calculation_id": kwargs.get(
+                    "parent_calculation_id"
+                ),
+                "description": kwargs.get("description"),
+                "calculation_metadata": calculation_metadata,
+                "input_metrics": input_metrics,
+                "execution_context": result.execution_context,
+                "confidence_score": result.confidence_score,
+                "error_message": result.error_message,
+            }
+
+            if matching_row is not None:
+                calc = repo.update(matching_row, **fields)
+            else:
                 calc = repo.create(
                     workspace_id=workspace_id,
-                    calculation_type=result.calculation_type,
-                    calculation_name=result.calculation_name,
-                    formula=result.formula,
-                    result_value=result.result_value if result.result_value is not None else Decimal("0"),
-                    currency=result.currency,
-                    unit=result.unit,
-                    parent_calculation_id=kwargs.get("parent_calculation_id"),
-                    description=kwargs.get("description"),
-                    calculation_metadata=calculation_metadata,
-                    input_metrics=result.input_metrics,
-                    execution_context=result.execution_context,
-                    confidence_score=result.confidence_score,
-                    error_message=result.error_message,
+                    document_id=document_id,
+                    **fields,
                     commit=True,
                 )
-                result.id = getattr(calc, "id", result.id)
-                result.calculation_id = result.id
-                return result
-        except Exception:
-            return result
+
+            result.id = calc.id
+            result.calculation_id = calc.id
+
+        return result
+
+   
 
     def store_calculation(self, result: Any = None, **kwargs: Any) -> Any:
         if isinstance(result, (list, tuple)):

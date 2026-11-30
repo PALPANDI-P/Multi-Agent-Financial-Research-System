@@ -45,6 +45,7 @@ import { formatDateTime } from '../../lib/format'
 export interface FinancialMetricsPanelProps {
 
   workspaceId: string
+    documentId?: string
 
 }
 
@@ -70,14 +71,18 @@ function formatValue(value: unknown): string {
 
 }
 
-export function FinancialMetricsPanel({ workspaceId }: FinancialMetricsPanelProps) {
+export function FinancialMetricsPanel({ workspaceId,documentId }: FinancialMetricsPanelProps) {
 
   const [metricType, setMetricType] = useState('')
 
-  const metricsQuery = useFinancialMetrics(workspaceId, metricType ? { metric_type: metricType } : {})
+  const metricsQuery = useFinancialMetrics(workspaceId, {
+  ...(documentId ? { document_id: documentId } : {}),
+  ...(metricType ? { metric_type: metricType } : {}),
+})
 
-  const calculationsQuery = useFinancialCalculations(workspaceId, {})
-
+const calculationsQuery = useFinancialCalculations(workspaceId, {
+  ...(documentId ? { document_id: documentId } : {}),
+})
   const metrics = metricsQuery.data?.items ?? []
 
   const calculations = calculationsQuery.data?.items ?? []

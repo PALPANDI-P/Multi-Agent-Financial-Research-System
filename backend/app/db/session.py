@@ -6,6 +6,7 @@ on first use by the cached :func:`get_engine` factory.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
@@ -16,6 +17,8 @@ from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings, get_settings
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "DatabaseHealth",
@@ -34,15 +37,71 @@ def create_engine_from_settings(settings: Settings) -> Engine:
     The engine is created with a pre-ping pool so that connections killed by
     the server are transparently recycled.
     """
-    return create_engine(
-        settings.database_url,
-        pool_pre_ping=True,
-        pool_size=settings.database_pool_size,
-        max_overflow=settings.database_max_overflow,
-        pool_timeout=settings.database_pool_timeout,
-        echo=settings.database_echo,
-        connect_args={"connect_timeout": 10},
-    )
+    if settings.database_url.startswith("sqlite"):
+        url = settings.database_url
+        if url.startswith("sqlite:///") and url != "sqlite:///:memory:":
+            raw_path = url[len("sqlite:///"):]
+            from pathlib import Path
+            from app.core.config import BACKEND_DIR
+            db_path = Path(raw_path)
+            if not db_path.is_absolute():
+                if raw_path.startswith("data"):
+                    db_path = (BACKEND_DIR.parent / raw_path).resolve()
+                else:
+                    db_path = (BACKEND_DIR / raw_path).resolve()
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            url = f"sqlite:///{db_path.as_posix()}"
+
+        engine = create_engine(
+            url,
+            echo=settings.database_echo,
+            connect_args={"check_same_thread": False},
+        )
+        try:
+            from app.db.base import Base
+            import app.db.models
+            Base.metadata.create_all(engine)
+        except Exception:
+            pass
+        return engine
+
+    try:
+        engine = create_engine(
+            settings.database_url,
+            pool_pre_ping=True,
+            pool_size=settings.database_pool_size,
+            max_overflow=settings.database_max_overflow,
+            pool_timeout=settings.database_pool_timeout,
+            echo=settings.database_echo,
+            connect_args={"connect_timeout": 3},
+        )
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return engine
+    except Exception as exc:
+        if settings.app_env != "production":
+            logger.warning(
+                "Could not connect to PostgreSQL (%s). Falling back to local persistent SQLite database",
+                exc,
+            )
+            from pathlib import Path
+            from app.core.config import BACKEND_DIR
+            db_dir = BACKEND_DIR.parent / "data"
+            db_dir.mkdir(parents=True, exist_ok=True)
+            sqlite_path = (db_dir / "financial_research.db").resolve()
+            engine = create_engine(
+                f"sqlite:///{sqlite_path}",
+                echo=settings.database_echo,
+                connect_args={"check_same_thread": False},
+            )
+            try:
+                from app.db.base import Base
+                import app.db.models
+                Base.metadata.create_all(engine)
+            except Exception:
+                pass
+            return engine
+        raise
 
 
 @lru_cache(maxsize=1)

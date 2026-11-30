@@ -377,6 +377,7 @@ export interface ComparisonRequestPayload {
   query?: string
   company_a?: string
   company_b?: string
+  companies?: string[]
   document_ids?: string[]
   metric_names?: string[]
   top_k?: number

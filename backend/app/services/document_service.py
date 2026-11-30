@@ -34,7 +34,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -45,7 +45,8 @@ from app.core.logging import get_logger
 from app.core.storage import StorageBackend
 from app.db.models.document import Document
 from app.ingestion.contracts import DocumentExtractionMetadata
-from app.ingestion.validators import FileValidator
+if TYPE_CHECKING:
+    from app.ingestion.validators import FileValidator
 from app.repositories.chunk_repository import ChunkRepository
 from app.repositories.document_repository import DocumentRepository
 from app.repositories.job_repository import ProcessingJobRepository

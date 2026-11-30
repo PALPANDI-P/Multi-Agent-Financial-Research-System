@@ -30,6 +30,7 @@ class FinancialCalculation(TimestampMixin, Base):
         CheckConstraint("result_value >= -999999999999.99 AND result_value <= 999999999999.99", name="ck_financial_calculations_value_range"),
         Index("ix_financial_calculations_calculation_type", "calculation_type"),
         Index("ix_financial_calculations_workspace_id", "workspace_id"),
+        Index("ix_financial_calculations_document_id", "document_id"),
         Index("ix_financial_calculations_parent_calculation", "parent_calculation_id"),
     )
 
@@ -42,6 +43,11 @@ class FinancialCalculation(TimestampMixin, Base):
         PGUUID(as_uuid=True),
         ForeignKey("workspaces.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    document_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=True,
     )
 
     calculation_type: Mapped[str] = mapped_column(

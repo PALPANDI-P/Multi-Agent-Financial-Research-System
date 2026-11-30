@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from uuid import UUID
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -158,22 +159,32 @@ def _unit(metric: Any) -> str | None:
 
 def _citations(metric: Any) -> list[dict[str, Any]]:
     cits = _get(metric, "citations", "citation", "source_citations", "source_refs", "sources", "references", default=None)
-    if cits is None:
-        cits = []
-    if isinstance(cits, (list, tuple)):
-        out = []
-        for c in cits:
-            if isinstance(c, Mapping):
-                out.append(dict(c))
-            else:
-                out.append(_as_mapping(c))
-        return out
-    if isinstance(cits, Mapping):
-        return [dict(cits)]
-    ev = _get(metric, "source_evidence", "evidence", "source_text", "source_excerpt", "source_document_chunk", "excerpt", "source_chunk", "source_reference", default=None)
-    if ev is not None:
-        return [{"excerpt": ev, "source": "metric"}]
-    return []
+    out = []
+    if cits:
+        if isinstance(cits, (list, tuple)):
+            for c in cits:
+                if isinstance(c, Mapping):
+                    out.append(dict(c))
+                else:
+                    out.append(_as_mapping(c))
+        elif isinstance(cits, Mapping):
+            out.append(dict(cits))
+
+    if not out:
+        ev = _get(metric, "source_evidence", "evidence", "source_text", "source_excerpt", "source_document_chunk", "excerpt", "source_chunk", "source_reference", default=None)
+        if ev is not None and str(ev).strip():
+            out.append({"excerpt": str(ev).strip(), "source": "metric"})
+
+    if not out:
+        inps = _get(metric, "input_metrics", "inputs", default=None)
+        if isinstance(inps, (list, tuple)):
+            for inp in inps:
+                if isinstance(inp, Mapping):
+                    ev = _get(inp, "source_evidence", "evidence", "source_text", default=None)
+                    if ev is not None and str(ev).strip():
+                        out.append({"excerpt": str(ev).strip(), "source": "input_metric"})
+
+    return out
 
 
 def _source_evidence(metric: Any) -> Any:
@@ -500,6 +511,92 @@ class ComparisonItem:
     to_dict = as_dict
 
 
+def _build_comparison_text(
+    companies: list[Any],
+    comparisons: list[Any],
+    conclusions: list[str],
+    warnings: list[str],
+    periods: list[Any],
+    metrics: list[Any],
+    compatibility_issues: list[dict[str, Any]],
+    missing_data: list[dict[str, Any]],
+) -> str:
+    lines = []
+    comp_header = " vs. ".join(str(c) for c in companies) if companies else "Companies"
+    lines.append(f"## Financial Comparison: {comp_header}\n")
+
+    valid_periods = [p for p in periods if p != "unknown"] if periods else []
+    if valid_periods:
+        lines.append(f"**Reporting Periods:** {', '.join(str(p) for p in valid_periods)}")
+    if metrics:
+        lines.append(f"**Metrics Compared:** {', '.join(str(m) for m in metrics)}\n")
+
+    if conclusions:
+        lines.append("### Executive Summary")
+        for conc in conclusions:
+            lines.append(f"- {conc}")
+        lines.append("")
+
+    if comparisons:
+        lines.append("### Metric Comparison Details\n")
+        comp_cols = " | ".join(str(c) for c in companies)
+        sep_cols = " | ".join(["---"] * (len(companies) + 5))
+        lines.append(f"| Metric | Period | {comp_cols} | Difference | % Change | Leader |")
+        lines.append(f"| {sep_cols} |")
+        for item in comparisons:
+            row = []
+            m_label = getattr(item, "label", None) or getattr(item, "metric_name", None) or getattr(item, "metric_type", "Metric")
+            m_period = getattr(item, "period", None) or getattr(item, "reporting_period", None) or "Latest"
+            row.append(str(m_label))
+            row.append(str(m_period))
+            item_vals = getattr(item, "values", {}) or {}
+            item_units = getattr(item, "units", {}) or {}
+            item_curs = getattr(item, "currencies", {}) or {}
+            for c in companies:
+                val = item_vals.get(c) if c in item_vals else item_vals.get(str(c))
+                if val is not None:
+                    u = item_units.get(c) if c in item_units else getattr(item, "unit", None)
+                    unit_str = f" {u}" if u and u != "ratio" else ""
+                    cur = item_curs.get(c) if c in item_curs else getattr(item, "currency", None)
+                    cur_str = f"{cur} " if cur else ""
+                    try:
+                        row.append(f"{cur_str}{Decimal(str(val)):,.2f}{unit_str}".strip())
+                    except Exception:
+                        row.append(f"{cur_str}{val}{unit_str}".strip())
+                else:
+                    row.append("N/A")
+            diff = getattr(item, "difference", None)
+            pct = getattr(item, "percentage_difference", None)
+            try:
+                diff_str = f"{Decimal(str(diff)):,.2f}" if diff is not None else "N/A"
+            except Exception:
+                diff_str = str(diff) if diff is not None else "N/A"
+            try:
+                pct_str = f"{float(pct):+.2f}%" if pct is not None else "N/A"
+            except Exception:
+                pct_str = str(pct) if pct is not None else "N/A"
+            leader_str = str(getattr(item, "leader", None) or getattr(item, "winner", None) or "N/A") if getattr(item, "compatible", True) else "Incompatible"
+            row.append(diff_str)
+            row.append(pct_str)
+            row.append(leader_str)
+            lines.append(f"| {' | '.join(row)} |")
+        lines.append("")
+
+    if compatibility_issues:
+        lines.append("### Compatibility Notices")
+        for issue in compatibility_issues:
+            lines.append(f"- **{issue.get('metric_name', 'Metric')} ({issue.get('reporting_period', 'Period')})**: {issue.get('reason')}")
+        lines.append("")
+
+    if warnings:
+        lines.append("### Data Notes & Warnings")
+        for warn in warnings:
+            lines.append(f"- {warn}")
+        lines.append("")
+
+    return "\n".join(lines).strip()
+
+
 @dataclass
 class ComparisonResult:
     comparisons: list[ComparisonItem] = field(default_factory=list)
@@ -553,6 +650,10 @@ class ComparisonResult:
     comparison_count: int = 0
     total_comparisons: int = 0
     count: int = 0
+    text: str = ""
+    answer: str = ""
+    comparison: str = ""
+    analysis: str = ""
 
     def __post_init__(self):
         if not self.comparison_items:
@@ -626,6 +727,24 @@ class ComparisonResult:
         self.sufficient_data = bool(self.sufficient_data and self.has_sufficient_data and self.data_sufficient)
         self.has_sufficient_data = self.sufficient_data
         self.data_sufficient = self.sufficient_data
+        if not self.text:
+            self.text = _build_comparison_text(
+                companies=self.companies,
+                comparisons=self.comparisons,
+                conclusions=self.conclusions,
+                warnings=self.warnings,
+                periods=self.periods,
+                metrics=self.metrics_compared or self.metrics,
+                compatibility_issues=self.compatibility_issues,
+                missing_data=self.missing_data,
+            )
+        if not self.answer:
+            self.answer = self.text
+        if not self.comparison:
+            self.comparison = self.text
+        if not self.analysis:
+            self.analysis = self.text
+
         if not self.summary:
             self.summary = {
                 "companies": list(self.companies),
@@ -635,7 +754,14 @@ class ComparisonResult:
                 "conclusions": list(self.conclusions),
                 "warnings": list(self.warnings),
                 "errors": list(self.errors),
+                "summary_text": self.text,
+                "answer": self.text,
+                "text": self.text,
             }
+        else:
+            self.summary.setdefault("summary_text", self.text)
+            self.summary.setdefault("answer", self.text)
+            self.summary.setdefault("text", self.text)
         if not self.citations:
             cits = []
             for c in self.comparisons:
@@ -659,6 +785,10 @@ class ComparisonResult:
 
     def as_dict(self) -> dict[str, Any]:
         return {
+            "answer": self.answer or self.text,
+            "text": self.text,
+            "comparison": self.comparison or self.text,
+            "analysis": self.analysis or self.text,
             "comparisons": [c.as_dict() for c in self.comparisons],
             "items": [c.as_dict() for c in self.items],
             "differences": list(self.differences),
@@ -710,14 +840,40 @@ class ComparisonAgent:
 
     def _collect_inputs(self, *args: Any, **kwargs: Any):
         companies_raw = None
-        for name in ("companies", "company_names", "company_list", "entities", "subjects", "names",
+        for name in ("companies", "company_names", "company_list", "entities", "subjects",
                      "labels", "firms", "organizations", "company_ids", "tickers", "symbols",
-                     "counterparties", "peers", "comparators", "company_a", "company_b",
-                     "company_1", "company_2", "company1", "company2", "first_company",
-                     "second_company"):
+                     "counterparties", "peers", "comparators"):
             if name in kwargs and kwargs[name] is not None:
-                companies_raw = kwargs.pop(name)
-                break
+                val = kwargs.pop(name)
+                if val:
+                    if isinstance(val, Mapping):
+                        companies_raw = val
+                        break
+                    if companies_raw is None or isinstance(companies_raw, Mapping):
+                        companies_raw = []
+                    if isinstance(val, (list, tuple, set)):
+                        companies_raw.extend(list(val))
+                    else:
+                        companies_raw.append(val)
+
+        pair_companies = []
+        for name in ("company_a", "company_b", "company_1", "company_2",
+                     "company1", "company2", "first_company", "second_company",
+                     "name", "names"):
+            if name in kwargs and kwargs[name] is not None:
+                val = kwargs.pop(name)
+                if isinstance(val, (list, tuple, set)):
+                    pair_companies.extend(list(val))
+                elif val:
+                    pair_companies.append(val)
+
+        if pair_companies:
+            if companies_raw is None:
+                companies_raw = list(pair_companies)
+            else:
+                for c in pair_companies:
+                    if c not in companies_raw:
+                        companies_raw.append(c)
 
         data_raw = None
         for name in ("data", "company_data", "companies_data", "company_metrics", "metrics_by_company",
@@ -742,8 +898,16 @@ class ComparisonAgent:
                 calcs_raw = kwargs.pop(name)
                 break
 
-        workspace_id = kwargs.pop("workspace_id", None)
-        document_id = kwargs.pop("document_id", None)
+        def _to_uuid_obj(val: Any) -> Any:
+            if val is None or isinstance(val, UUID):
+                return val
+            try:
+                return UUID(str(val))
+            except Exception:
+                return val
+
+        workspace_id = _to_uuid_obj(kwargs.pop("workspace_id", None))
+        document_id = _to_uuid_obj(kwargs.pop("document_id", None))
         source = kwargs.pop("source", None)
         text = kwargs.pop("text", None)
         tables = kwargs.pop("tables", None)
@@ -775,8 +939,11 @@ class ComparisonAgent:
                         source = first
             elif len(args) >= 2:
                 if companies_raw is None:
-                    companies_raw = args[0]
-                if metrics_raw is None and data_raw is None:
+                    if isinstance(args[0], str) and isinstance(args[1], str):
+                        companies_raw = [args[0], args[1]]
+                    else:
+                        companies_raw = args[0]
+                if metrics_raw is None and data_raw is None and not (isinstance(args[0], str) and isinstance(args[1], str)):
                     second = args[1]
                     if isinstance(second, Mapping) and any(k in second for k in ("metrics", "financial_metrics", "data")):
                         data_raw = second
@@ -935,8 +1102,11 @@ class ComparisonAgent:
             else:
                 calcs_by_company.setdefault("__unassigned__", []).append(c)
 
+        doc_titles = {}
+        warnings = []
         if (not metrics_by_company or all(not v for v in metrics_by_company.values())) and self.session_factory is not None and (workspace_id is not None or document_id is not None or source is not None):
             lm, lc = [], []
+            docs = {}
             try:
                 from app.repositories.document_repository import DocumentRepository
                 from app.repositories.financial_calculation_repository import (
@@ -949,43 +1119,93 @@ class ComparisonAgent:
                     elif workspace_id is not None:
                         lm = FinancialMetricRepository(session).list_by_workspace(workspace_id, limit=100000, offset=0)
                     if workspace_id is not None:
-                        lc = FinancialCalculationRepository(session).list_by_workspace(workspace_id, limit=100000, offset=0)
-                    docs = {}
+                        try:
+                            lc = FinancialCalculationRepository(session).list_by_workspace(workspace_id, limit=100000, offset=0)
+                        except Exception:
+                            lc = []
                     try:
                         if workspace_id is not None:
-                            docs_list = DocumentRepository(session).list_by_workspace(workspace_id, limit=100000, offset=0)
+                            docs_res = DocumentRepository(session).list_by_workspace(workspace_id, limit=100000, offset=0)
+                            docs_list = docs_res[0] if isinstance(docs_res, tuple) else docs_res
                         else:
                             docs_list = []
                         for d in docs_list:
-                            docs[getattr(d, "id", None)] = getattr(d, "company_name", None)
+                            d_id = getattr(d, "id", None)
+                            c_name = getattr(d, "company_name", None)
+                            d_title = getattr(d, "document_title", None)
+                            if d_id is not None:
+                                docs[d_id] = c_name
+                                docs[str(d_id)] = c_name
+                                doc_titles[d_id] = d_title
+                                doc_titles[str(d_id)] = d_title
                     except Exception:
                         docs = {}
                 for m in lm or []:
-                    comp = docs.get(getattr(m, "document_id", None)) or _company_name(m) or "Unknown"
+                    doc_id = getattr(m, "document_id", None)
+                    comp = docs.get(doc_id) or docs.get(str(doc_id) if doc_id else None) or _company_name(m) or "Unknown"
                     metrics_by_company.setdefault(comp, []).append(m)
                     calcs_by_company.setdefault(comp, [])
                 for c in lc or []:
-                    comp = _company_name(c) or "Unknown"
+                    doc_id = getattr(c, "document_id", None)
+                    comp = docs.get(doc_id) or docs.get(str(doc_id) if doc_id else None) or _company_name(c) or "Unknown"
                     calcs_by_company.setdefault(comp, []).append(c)
                     metrics_by_company.setdefault(comp, [])
             except Exception:
                 pass
 
-        company_candidates = list(companies) + [c for c in metrics_by_company if c != "__unassigned__"]
-        seen = set()
+        available_companies = [c for c in metrics_by_company if c != "__unassigned__" and c != "Unknown"]
+
+        def _match_company(requested: Any, candidates: list[Any]) -> Any | None:
+            if not requested or not candidates:
+                return None
+            req_str = str(requested).strip()
+            req_lower = req_str.lower()
+            for cand in candidates:
+                if cand and str(cand).strip().lower() == req_lower:
+                    return cand
+            import re
+            def _clean_corp(s: str) -> str:
+                return re.sub(r'[,.]?\s*(inc|ltd|limited|corp|corporation|llc|co|company|holdings|group)\.?$', '', str(s).strip(), flags=re.IGNORECASE).strip().lower()
+            req_clean = _clean_corp(req_str)
+            for cand in candidates:
+                if cand and _clean_corp(cand) == req_clean:
+                    return cand
+            for cand in candidates:
+                if cand:
+                    cand_lower = str(cand).strip().lower()
+                    if req_lower in cand_lower or cand_lower in req_lower:
+                        return cand
+                    if req_clean and (_clean_corp(cand) in req_clean or req_clean in _clean_corp(cand)):
+                        return cand
+            return None
+
+        user_specified = [c for c in companies if c is not None and str(c).strip()]
         companies_clean = []
-        for c in company_candidates:
-            key = str(c)
-            if key in seen:
-                continue
-            seen.add(key)
-            companies_clean.append(c)
-        if "__unassigned__" in companies_clean:
-            companies_clean = [c for c in companies_clean if c != "__unassigned__"]
+
+        if user_specified:
+            for req in user_specified:
+                matched = _match_company(req, available_companies)
+                if matched:
+                    if matched not in companies_clean:
+                        companies_clean.append(matched)
+                    if str(req) != str(matched):
+                        if req in metrics_by_company and not metrics_by_company[req]:
+                            metrics_by_company.pop(req)
+                        metrics_by_company.setdefault(req, metrics_by_company.get(matched, []))
+                        calcs_by_company.setdefault(req, calcs_by_company.get(matched, []))
+                else:
+                    if req not in companies_clean:
+                        companies_clean.append(req)
+                    warnings.append(f"No documents or metrics found for company '{req}' in this workspace.")
+        else:
+            companies_clean = list(available_companies)
+            if not companies_clean and metrics_by_company:
+                companies_clean = [c for c in metrics_by_company if c != "__unassigned__"]
 
         if metrics_by_company.get("__unassigned__"):
-            if "Unknown" not in [str(c) for c in companies_clean]:
-                companies_clean.append("Unknown")
+            if not companies_clean:
+                if "Unknown" not in [str(c) for c in companies_clean]:
+                    companies_clean.append("Unknown")
             metrics_by_company.setdefault("Unknown", []).extend(metrics_by_company.pop("__unassigned__"))
             calcs_by_company.setdefault("Unknown", []).extend(calcs_by_company.pop("__unassigned__", []))
 
@@ -1003,8 +1223,9 @@ class ComparisonAgent:
             "text": text,
             "tables": tables,
             "context": context,
-            "warnings": [],
+            "warnings": warnings,
             "errors": [],
+            "doc_titles": doc_titles,
         }
 
     def _compare(self, *args: Any, **kwargs: Any) -> ComparisonResult:
@@ -1017,6 +1238,7 @@ class ComparisonAgent:
         warnings = list(parsed["warnings"])
         errors = list(parsed["errors"])
         context = parsed["context"] or {}
+        doc_titles = parsed.get("doc_titles") or {}
 
         companies = [c for c in companies if c is not None]
         seen = set()
@@ -1157,7 +1379,16 @@ class ComparisonAgent:
                                 values[cs] = dv
                                 currencies[cs] = _get(calc, "currency", default=None)
                                 units[cs] = _get(calc, "unit", default=None)
-                                citations.extend(_citations(calc))
+                                cits = _citations(calc)
+                                doc_id = _get(calc, "document_id", default=None)
+                                doc_title = doc_titles.get(doc_id) or doc_titles.get(str(doc_id) if doc_id else None)
+                                for cit in cits:
+                                    if doc_title and not cit.get("document_title"):
+                                        cit["document_title"] = doc_title
+                                        cit["title"] = doc_title
+                                    if doc_id and not cit.get("document_id"):
+                                        cit["document_id"] = str(doc_id)
+                                citations.extend(cits)
                                 source_metrics[cs] = calc
                                 continue
                     if ms:
@@ -1167,12 +1398,39 @@ class ComparisonAgent:
                             values[cs] = v
                             currencies[cs] = _currency(m)
                             units[cs] = _unit(m)
-                            citations.extend(_citations(m))
+                            cits = _citations(m)
+                            doc_id = _get(m, "document_id", default=None)
+                            doc_title = doc_titles.get(doc_id) or doc_titles.get(str(doc_id) if doc_id else None)
+                            for cit in cits:
+                                if doc_title and not cit.get("document_title"):
+                                    cit["document_title"] = doc_title
+                                    cit["title"] = doc_title
+                                if doc_id and not cit.get("document_id"):
+                                    cit["document_id"] = str(doc_id)
+                            citations.extend(cits)
                             source_metrics[cs] = m
                         else:
                             missing.append(cs)
                     else:
                         missing.append(cs)
+
+                # Normalize units if convertible (e.g. ratio vs percent, million vs billion)
+                unit_set = set(str(units[c]).lower().strip() for c in values if units.get(c) is not None)
+                if len(unit_set) > 1:
+                    percent_synonyms = {"percent", "%", "percentage", "pct"}
+                    ratio_synonyms = {"ratio", "rate"}
+                    if unit_set.issubset(percent_synonyms | ratio_synonyms):
+                        for c in values:
+                            u_str = str(units.get(c) or "").lower().strip()
+                            if u_str in ratio_synonyms:
+                                values[c] = values[c] * Decimal("100")
+                                units[c] = "percent"
+                    elif unit_set.issubset({"million", "billion"}):
+                        for c in values:
+                            u_str = str(units.get(c) or "").lower().strip()
+                            if u_str == "billion":
+                                values[c] = values[c] * Decimal("1000")
+                                units[c] = "million"
 
                 cur_vals = [currencies[c] for c in values if currencies.get(c) is not None]
                 if len(set(str(x) for x in cur_vals)) > 1:

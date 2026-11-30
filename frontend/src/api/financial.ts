@@ -1,4 +1,4 @@
-﻿import { request } from './client'
+import { request, requestBlob } from './client'
 import type {
   FinancialAgentResult,
   FinancialCalculationCreatePayload,
@@ -18,6 +18,7 @@ import type {
   ForecastRequestPayload,
   ForecastResult,
   ExportRequestPayload,
+  
 } from './types'
 
 function enc(value: string): string {
@@ -78,7 +79,12 @@ export function deleteFinancialMetric(id: string, signal?: AbortSignal): Promise
 
 export function listFinancialCalculations(
   workspaceId: string,
-  params: { limit?: number; offset?: number; calculation_type?: string } = {},
+  params: {
+    limit?: number
+    offset?: number
+    calculation_type?: string
+    document_id?: string
+  } = {},
   signal?: AbortSignal,
 ): Promise<FinancialCalculationListResponse> {
   return request<FinancialCalculationListResponse>(
@@ -88,6 +94,7 @@ export function listFinancialCalculations(
         limit: params.limit,
         offset: params.offset,
         calculation_type: params.calculation_type,
+        document_id: params.document_id,
       },
       signal,
     },
@@ -187,6 +194,20 @@ export function analyzeRedFlags(
   })
 }
 
+
+export function analyzeDocument(
+  workspaceId: string,
+  documentId: string,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(
+    `/workspaces/${enc(workspaceId)}/documents/${enc(documentId)}/analyze`,
+    {
+      method: 'POST',
+      signal,
+    },
+  )
+}
 export function runResearch(
   workspaceId: string,
   payload: ResearchRequestPayload,
@@ -205,6 +226,18 @@ export function runComparison(
   signal?: AbortSignal,
 ): Promise<FinancialAgentResult> {
   return request<FinancialAgentResult>(`/workspaces/${enc(workspaceId)}/compare`, {
+    method: 'POST',
+    body: payload,
+    signal,
+  })
+}
+
+export function downloadReportPdf(
+  workspaceId: string,
+  payload: ReportRequestPayload,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  return requestBlob(`/workspaces/${enc(workspaceId)}/reports/pdf`, {
     method: 'POST',
     body: payload,
     signal,
@@ -237,9 +270,11 @@ export function listCitations(
 
 export function validateCitation(
   payload: Record<string, unknown>,
+  workspaceId?: string,
   signal?: AbortSignal,
-): Promise<{ valid: boolean; errors: string[] }> {
-  return request<{ valid: boolean; errors: string[] }>('/citations/validate', {
+): Promise<{ valid: boolean; errors: string[]; message?: string; evidence?: Record<string, unknown> }> {
+  const path = workspaceId ? `/workspaces/${enc(workspaceId)}/citations/validate` : '/citations/validate'
+  return request<{ valid: boolean; errors: string[]; message?: string; evidence?: Record<string, unknown> }>(path, {
     method: 'POST',
     body: payload,
     signal,

@@ -26,10 +26,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import (
     CurrentUserDep,
+    SettingsDep,
     get_search_service,
+    get_session_factory,
     get_workspace_service,
     owner_scope,
 )
+from app.agents.research_agent import ResearchAgent
 from app.core.exceptions import NotFoundError
 from app.services.search_service import SearchService
 from app.services.workspace_service import WorkspaceService
@@ -202,7 +205,7 @@ _PROJECT_FAQ: list[tuple[list[str], str]] = [
         ),
     ),
     (
-        ["chatbot", "chat", "ask", "question"],
+        ["how does the chatbot work", "what is this chatbot", "help chatbot", "chatbot help"],
         (
             "**Document chatbot**\n\n"
             "The chatbot answers questions about the documents in a workspace.  "
@@ -221,13 +224,20 @@ _PROJECT_FAQ: list[tuple[list[str], str]] = [
 
 def _project_answer(question: str) -> str | None:
     """Return a canned answer for project-related questions, or None."""
-    q_lower = question.lower()
+    q_lower = question.lower().strip()
+    # If the user is asking about specific financial topics or company data, let ResearchAgent handle it
+    financial_indicators = (
+        "revenue", "profit", "income", "margin", "ebitda", "debt", "asset", "liability",
+        "equity", "cash", "ratio", "fy20", "fy19", "2024", "2025", "2023", "risk",
+        "company", "netflix", "tesla", "microsoft", "apple", "growth", "decline", "sales"
+    )
+    if any(ind in q_lower for ind in financial_indicators):
+        return None
+
     for keywords, answer in _PROJECT_FAQ:
         for kw in keywords:
-            # Use word-boundary matching for short keywords to avoid false positives
-            # e.g. "api" should not match inside "capital"
+            # Match whole phrase or word
             if len(kw) <= 5:
-                # Match whole word only
                 if re.search(r'\b' + re.escape(kw) + r'\b', q_lower):
                     return answer
             else:
@@ -397,18 +407,19 @@ def chat(
     workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
     search_service: Annotated[SearchService, Depends(get_search_service)],
     current_user: CurrentUserDep,
+    session_factory: Annotated[Any, Depends(get_session_factory)] = None,
+    settings: SettingsDep = None,
 ) -> ChatResponse:
     """Answer a natural-language question using the workspace documents.
 
     The endpoint:
 
     1. Checks for a **project-level** answer (questions about the app itself).
-    2. Performs a **semantic search** over the workspace chunks.
-    3. **Synthesises** a detailed answer from the top-k chunks.
-    4. Returns the answer with cited source chunks.
+    2. Performs a multi-turn aware semantic research via **ResearchAgent** and SearchService.
+    3. Returns the answer with cited source chunks.
 
     The ``history`` field lets the client send previous turns so the model
-    can follow up naturally; the last user turn is prepended to the query.
+    can follow up naturally.
     """
     t0 = time.perf_counter()
 
@@ -435,44 +446,111 @@ def chat(
             source_count=0,
         )
 
-    # Enrich query with recent history context
+    # Enrich query with recent history context for multi-turn follow-ups
+    enriched_query = question
     if payload.history:
-        # Append last assistant answer as context hint
+        # Check if current question is a follow-up or contains pronouns/relative phrases
+        follow_up_cues = ("it", "this", "that", "these", "those", "why", "how come", "what about", "compare", "decline", "increase", "change")
+        q_words = re.findall(r"\w+", question.lower())
+        is_follow_up = any(w in follow_up_cues for w in q_words) or len(q_words) <= 5
+        
+        # Last assistant response context
         last_assistant = next(
             (m.content for m in reversed(payload.history) if m.role == "assistant"), None
         )
-        if last_assistant:
-            question = f"{question} [Context: {last_assistant[:300]}]"
+        last_user = next(
+            (m.content for m in reversed(payload.history[:-1]) if m.role == "user"), None
+        ) if len(payload.history) > 1 else None
 
-    # 2. Semantic search
-    results = search_service.search(
+        if is_follow_up and (last_user or last_assistant):
+            context_hint = last_user or (last_assistant[:200] if last_assistant else "")
+            enriched_query = f"{question} ({context_hint})"
+
+    # Always perform semantic search to ground the answer and provide verified sources
+    search_res = search_service.search(
         workspace_id=workspace_id,
-        query=question,
+        query=enriched_query,
         limit=payload.top_k,
         document_ids=payload.document_ids,
         owner_id=scope,
     )
+    retrieved_hits = search_res.results if hasattr(search_res, "results") else (search_res if isinstance(search_res, list) else [])
 
-    # 3. Synthesise answer
-    answer = _synthesise_answer(payload.question, results.results)
+    # 2. Invoke ResearchAgent with retrieved evidence for structured reasoning
+    agent = ResearchAgent(
+        session_factory=session_factory,
+        search_service=search_service,
+        settings=settings,
+        top_k=payload.top_k,
+        search_results=retrieved_hits,
+    )
 
-    # 4. Build source citations
-    sources = [
-        SourceChunk(
-            chunk_id=str(r.chunk_id),
-            document_id=str(r.document_id),
-            document_title=r.document_title,
-            company_name=r.company_name,
-            document_type=r.document_type,
-            fiscal_period=r.fiscal_period,
-            page_start=r.page_start,
-            page_end=r.page_end,
-            section_heading=r.section_heading,
-            content=r.content[:800],
-            score=round(r.score, 4),
+    answer = ""
+    citations: list[dict[str, Any]] = []
+
+    try:
+        research_result = agent.research(
+            question=enriched_query,
+            workspace_id=workspace_id,
+            document_ids=payload.document_ids,
+            top_k=payload.top_k,
+            search_results=retrieved_hits,
         )
-        for r in results.results
-    ]
+        answer = research_result.answer or ""
+        citations = research_result.citations or []
+    except Exception:
+        pass
+
+    # If ResearchAgent answer is empty or missing, synthesize answer from chunks
+    if not answer.strip():
+        answer = _synthesise_answer(payload.question, retrieved_hits)
+
+    # 3. Build source citations
+    sources: list[SourceChunk] = []
+    seen_chunks: set[str] = set()
+
+    for r in retrieved_hits:
+        cid = str(getattr(r, "chunk_id", None) or getattr(r, "id", None) or uuid4())
+        if cid in seen_chunks:
+            continue
+        seen_chunks.add(cid)
+        sources.append(
+            SourceChunk(
+                chunk_id=cid,
+                document_id=str(getattr(r, "document_id", "")),
+                document_title=getattr(r, "document_title", None),
+                company_name=getattr(r, "company_name", None),
+                document_type=getattr(r, "document_type", None),
+                fiscal_period=getattr(r, "fiscal_period", None),
+                page_start=getattr(r, "page_start", None),
+                page_end=getattr(r, "page_end", None),
+                section_heading=getattr(r, "section_heading", None),
+                content=(getattr(r, "content", "") or "")[:800],
+                score=round(float(getattr(r, "score", 0.0) or 0.0), 4),
+            )
+        )
+
+    # Add any explicit citations from research_result not already in sources
+    for c in citations:
+        cid = str(c.get("chunk_id") or c.get("id") or uuid4())
+        if cid in seen_chunks:
+            continue
+        seen_chunks.add(cid)
+        sources.append(
+            SourceChunk(
+                chunk_id=cid,
+                document_id=str(c.get("document_id") or ""),
+                document_title=c.get("document_title"),
+                company_name=c.get("company_name"),
+                document_type=c.get("document_type"),
+                fiscal_period=c.get("fiscal_period"),
+                page_start=c.get("page_start") or c.get("page"),
+                page_end=c.get("page_end"),
+                section_heading=c.get("section_heading"),
+                content=(c.get("content") or c.get("text") or "")[:800],
+                score=round(float(c.get("score") or 0.8), 4),
+            )
+        )
 
     took_ms = (time.perf_counter() - t0) * 1000
     return ChatResponse(
@@ -480,6 +558,6 @@ def chat(
         answer=answer,
         sources=sources,
         took_ms=round(took_ms, 2),
-        document_count=results.total,
+        document_count=len(sources),
         source_count=len(sources),
     )
